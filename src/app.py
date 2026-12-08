@@ -6,14 +6,23 @@ from src.gui import AlertWindow, SetupWindow, StatsWindow
 from src.state import load_state, save_state
 from src.tray import TrayIcon
 
+USE_CUDA = False
+USE_RUST = False
+
 try:
-    from src.rust_worker import RustWorkerPool, is_available as rust_available
-
-    USE_RUST = rust_available()
+    from src.cuda_worker import CudaWorkerPool, is_available as cuda_available
+    USE_CUDA = cuda_available()
 except ImportError:
-    USE_RUST = False
+    pass
 
-if not USE_RUST:
+if not USE_CUDA:
+    try:
+        from src.rust_worker import RustWorkerPool, is_available as rust_available
+        USE_RUST = rust_available()
+    except ImportError:
+        pass
+
+if not USE_CUDA and not USE_RUST:
     from src.worker import WorkerPool as PythonWorkerPool
 
 
@@ -37,7 +46,12 @@ class App:
     def run(self):
         has_wallets = bool(self.state.get("wallets"))
 
-        backend = "Rust (libsecp256k1)" if USE_RUST else "Python (ecdsa)"
+        if USE_CUDA:
+            backend = "CUDA GPU (RTX)"
+        elif USE_RUST:
+            backend = "Rust (libsecp256k1)"
+        else:
+            backend = "Python (ecdsa)"
         print(f"DollaDollaBill - Backend: {backend}")
 
         if self.background or has_wallets:
@@ -104,6 +118,8 @@ class App:
 
     def _create_pool(self):
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
+        if USE_CUDA:
+            return CudaWorkerPool(self.state, self._on_key_found)
         if USE_RUST:
             return RustWorkerPool(self.state, self._on_key_found, num_cores=num_cores)
         return PythonWorkerPool(self.state, self._on_key_found)
