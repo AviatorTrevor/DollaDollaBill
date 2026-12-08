@@ -1,6 +1,6 @@
 ; DollaDollaBill Installer - Inno Setup Script
 ; Requires Inno Setup 6+ (https://jrsoftware.org/isinfo.php)
-; Run after build.bat produces dist\DollaDollaBill\
+; Compiled automatically by build.bat (double-click it) - no need to run this by hand.
 
 [Setup]
 AppName=DollaDollaBill
