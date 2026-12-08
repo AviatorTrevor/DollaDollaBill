@@ -123,7 +123,7 @@ class WorkerPool:
     def __init__(self, state: dict, on_found):
         self.state = state
         self.on_found = on_found
-        self.num_workers = max(1, (os.cpu_count() or 2) - 1)
+        self.num_workers = state.get("num_cores", max(1, (os.cpu_count() or 2) - 1)) or 1
 
         self._prev_guesses = state.get("total_guesses", 0)
         self._prev_guess_ns = state.get("total_guess_time_ns", 0)

@@ -102,6 +102,7 @@ class App:
         self.state["total_guesses"] = 0
         self.state["total_guess_time_ns"] = 0
         self.state["total_check_time_ns"] = 0
+        self.state["total_runtime_sec"] = 0.0
         save_state(self.state)
 
     def _start_tray(self):
@@ -166,10 +167,11 @@ class App:
         self.root.after(0, self._do_show_settings)
 
     def _do_show_settings(self):
-        was_running = self.state.get("status") == "running"
-        if was_running:
+        self._was_running_before_settings = self.state.get("status") == "running"
+        if self._was_running_before_settings:
             self._pause()
-        SettingsWindow(self.root, self.state, self._on_settings_applied, gpu_available=USE_CUDA)
+        SettingsWindow(self.root, self.state, self._on_settings_applied,
+                       gpu_available=USE_CUDA, on_cancel=self._on_settings_cancel)
 
     def _on_settings_applied(self, num_cores, gpu_threads):
         if self.pool:
@@ -178,9 +180,16 @@ class App:
         self.state["num_cores"] = num_cores
         self.state["num_gpu_threads"] = gpu_threads
         save_state(self.state)
-        self._start_pool()
+        if getattr(self, "_was_running_before_settings", False):
+            self._start_pool()
         if self.tray:
             self.tray.update_icon()
+
+    def _on_settings_cancel(self):
+        if getattr(self, "_was_running_before_settings", False):
+            self._start_pool()
+            if self.tray:
+                self.tray.update_icon()
 
     def _manage_keys(self):
         self.root.after(0, self._do_manage_keys)
@@ -205,7 +214,8 @@ class App:
             self.pool = None
         self.state["wallets"] = wallets
         save_state(self.state)
-        self._start_pool()
+        if getattr(self, "_was_running_before_manage", False):
+            self._start_pool()
         if self.tray:
             self.tray.update_icon()
 

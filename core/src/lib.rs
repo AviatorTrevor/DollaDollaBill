@@ -301,12 +301,12 @@ pub extern "C" fn pool_check_found(pool: *const PoolInner) -> FoundResult {
         };
     }
     let inner = unsafe { &*pool };
-    let found = inner.found.lock().unwrap();
-    if let Some((key, hash)) = found.first() {
+    let mut found = inner.found.lock().unwrap();
+    if let Some((key, hash)) = found.pop() {
         FoundResult {
             found: 1,
-            private_key: *key,
-            matched_hash: *hash,
+            private_key: key,
+            matched_hash: hash,
         }
     } else {
         FoundResult {

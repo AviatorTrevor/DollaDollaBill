@@ -565,10 +565,11 @@ class SettingsWindow:
     """Lightweight dialog to change CPU/GPU thread counts without resetting keys."""
     GPU_THREAD_OPTIONS = SetupWindow.GPU_THREAD_OPTIONS
 
-    def __init__(self, root: tk.Tk, state: dict, on_apply, gpu_available=False):
+    def __init__(self, root: tk.Tk, state: dict, on_apply, gpu_available=False, on_cancel=None):
         self.root = root
         self.state = state
         self.on_apply = on_apply
+        self.on_cancel = on_cancel
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Settings")
@@ -644,6 +645,8 @@ class SettingsWindow:
 
     def _close(self):
         self.win.destroy()
+        if self.on_cancel:
+            self.on_cancel()
 
 
 class ManageKeysWindow:

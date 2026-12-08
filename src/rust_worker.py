@@ -188,6 +188,9 @@ class RustWorkerPool:
 
     def stop(self):
         self._alive = False
+        if self._monitor_thread:
+            self._monitor_thread.join(timeout=10)
+            self._monitor_thread = None
         if self._handle:
             stats = _lib.pool_get_stats(self._handle)
             self.state["total_guesses"] = self._prev_guesses + stats.total_guesses
