@@ -48,10 +48,9 @@ class CombinedPool:
     def _make_sub_state(state: dict, prefix: str) -> dict:
         sub = dict(state)
         saved_key = state.get(f"{prefix}_current_key")
-        saved_start = state.get(f"{prefix}_start_key")
         if saved_key:
             sub["current_key"] = saved_key
-            sub["start_key"] = saved_start
+            sub["start_key"] = saved_key
         else:
             sub["current_key"] = None
             sub["start_key"] = None
@@ -80,19 +79,7 @@ class CombinedPool:
 
     def _monitor(self):
         while self._alive:
-            total_guesses = 0
-            total_guess_ns = 0
-            total_check_ns = 0
-            for name, pool, sub_state in self._pools:
-                total_guesses += sub_state.get("total_guesses", 0)
-                total_guess_ns += sub_state.get("total_guess_time_ns", 0)
-                total_check_ns += sub_state.get("total_check_time_ns", 0)
-                self.state[f"{name.lower()}_current_key"] = sub_state.get("current_key")
-                self.state[f"{name.lower()}_start_key"] = sub_state.get("start_key")
-                self.state[f"{name.lower()}_total_guesses"] = sub_state.get("total_guesses", 0)
-            self.state["total_guesses"] = self._prev_total_guesses + total_guesses
-            self.state["total_guess_time_ns"] = self._prev_total_guess_ns + total_guess_ns
-            self.state["total_check_time_ns"] = self._prev_total_check_ns + total_check_ns
+            self._aggregate_stats()
             self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
             save_state(self.state)
             time.sleep(SAVE_INTERVAL_SEC)
@@ -115,10 +102,26 @@ class CombinedPool:
         self.state["status"] = "running"
         save_state(self.state)
 
+    def _aggregate_stats(self):
+        total_guesses = 0
+        total_guess_ns = 0
+        total_check_ns = 0
+        for name, pool, sub_state in self._pools:
+            total_guesses += sub_state.get("total_guesses", 0)
+            total_guess_ns += sub_state.get("total_guess_time_ns", 0)
+            total_check_ns += sub_state.get("total_check_time_ns", 0)
+            self.state[f"{name.lower()}_current_key"] = sub_state.get("current_key")
+            self.state[f"{name.lower()}_start_key"] = sub_state.get("start_key")
+            self.state[f"{name.lower()}_total_guesses"] = sub_state.get("total_guesses", 0)
+        self.state["total_guesses"] = self._prev_total_guesses + total_guesses
+        self.state["total_guess_time_ns"] = self._prev_total_guess_ns + total_guess_ns
+        self.state["total_check_time_ns"] = self._prev_total_check_ns + total_check_ns
+
     def stop(self):
         self._alive = False
         for _, pool, _ in self._pools:
             pool.stop()
+        self._aggregate_stats()
         self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
         save_state(self.state)
 

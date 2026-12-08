@@ -25,12 +25,15 @@ def _create_icon_image(running=False):
 
 
 class TrayIcon:
-    def __init__(self, on_toggle, on_stats, on_restart, on_quit, get_status):
+    def __init__(self, on_toggle, on_stats, on_restart, on_quit, get_status,
+                 on_settings=None, on_manage_keys=None):
         self.on_toggle = on_toggle
         self.on_stats = on_stats
         self.on_restart = on_restart
         self.on_quit = on_quit
         self.get_status = get_status
+        self.on_settings = on_settings
+        self.on_manage_keys = on_manage_keys
         self.icon = None
         self._thread = None
 
@@ -43,13 +46,20 @@ class TrayIcon:
         else:
             toggle_text = "Start"
 
-        return pystray.Menu(
+        items = [
             pystray.MenuItem(lambda _: self._toggle_label(), self.on_toggle, default=True),
             pystray.MenuItem("Stats", self.on_stats),
+        ]
+        if self.on_manage_keys:
+            items.append(pystray.MenuItem("Manage Keys", self.on_manage_keys))
+        if self.on_settings:
+            items.append(pystray.MenuItem("Settings", self.on_settings))
+        items += [
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Restart", self.on_restart),
             pystray.MenuItem("Quit", self.on_quit),
-        )
+        ]
+        return pystray.Menu(*items)
 
     def _toggle_label(self):
         status = self.get_status()

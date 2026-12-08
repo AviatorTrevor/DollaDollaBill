@@ -17,6 +17,7 @@ DEFAULT_STATE = {
     "found_keys": {},
     "status": "idle",
     "checked_ranges": [],
+    "key_history": [],
 }
 
 
@@ -48,6 +49,15 @@ def save_state(state: dict):
         os.replace(temp, STATE_FILE)
     except OSError:
         pass
+
+
+def update_key_history(state: dict, wallets: list[str]):
+    history = state.setdefault("key_history", [])
+    existing = {entry["address"] for entry in history}
+    for addr in wallets:
+        if addr not in existing:
+            history.append({"address": addr, "label": ""})
+            existing.add(addr)
 
 
 def save_found_key(address: str, private_key_hex: str, all_addresses: dict | None = None):

@@ -26,19 +26,151 @@ def _get_mouse_pos():
     return (pt.x, pt.y)
 
 
+class KeyHistoryWindow:
+    def __init__(self, parent, key_history, on_add, on_save=None, current_wallets=None):
+        self.key_history = key_history
+        self.on_add = on_add
+        self.on_save = on_save
+        self.current_wallets = set(current_wallets or [])
+
+        self.win = tk.Toplevel(parent)
+        self.win.title("Key History")
+        self.win.geometry("620x420")
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self._close)
+        self._center(self.win)
+
+        frame = ttk.Frame(self.win, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Key History", font=("Segoe UI", 14, "bold")).pack(pady=(0, 4))
+        ttk.Label(frame, text="Select addresses to add. Already-active addresses are skipped.",
+                  font=("Segoe UI", 9), foreground="gray").pack(pady=(0, 8))
+
+        tree_frame = ttk.Frame(frame)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+
+        self.tree = ttk.Treeview(tree_frame, columns=("address", "label"), show="headings",
+                                 selectmode="extended")
+        self.tree.heading("address", text="Address")
+        self.tree.heading("label", text="Label")
+        self.tree.column("address", width=380, minwidth=200)
+        self.tree.column("label", width=180, minwidth=80)
+
+        scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        for entry in key_history:
+            addr = entry["address"]
+            label = entry.get("label", "")
+            tag = ("in_use",) if addr in self.current_wallets else ()
+            self.tree.insert("", tk.END, values=(addr, label), tags=tag)
+
+        self.tree.tag_configure("in_use", foreground="gray")
+
+        if not key_history:
+            ttk.Label(frame, text="No addresses in history yet.", font=("Segoe UI", 10),
+                      foreground="gray").pack(pady=8)
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(btn_frame, text="Edit Label", command=self._edit_label).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Add Selected", command=self._add_selected).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_frame, text="Close", command=self._close).pack(side=tk.RIGHT)
+
+        self.win.grab_set()
+        self.win.focus_force()
+
+    def _center(self, window):
+        window.update_idletasks()
+        w, h = window.winfo_width(), window.winfo_height()
+        x = (window.winfo_screenwidth() - w) // 2
+        y = (window.winfo_screenheight() - h) // 2
+        window.geometry(f"+{x}+{y}")
+
+    def _edit_label(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showinfo("Select", "Select an address to edit its label.", parent=self.win)
+            return
+        item = selected[0]
+        values = self.tree.item(item, "values")
+        address = values[0]
+        current_label = values[1] if len(values) > 1 else ""
+
+        dialog = tk.Toplevel(self.win)
+        dialog.title("Edit Label")
+        dialog.geometry("420x120")
+        dialog.resizable(False, False)
+        self._center(dialog)
+
+        df = ttk.Frame(dialog, padding=16)
+        df.pack(fill=tk.BOTH, expand=True)
+
+        display_addr = address if len(address) <= 30 else f"{address[:16]}...{address[-8:]}"
+        ttk.Label(df, text=f"Label for {display_addr}", font=("Segoe UI", 10)).pack(anchor=tk.W)
+        entry = ttk.Entry(df, font=("Segoe UI", 10))
+        entry.pack(fill=tk.X, pady=(4, 8))
+        entry.insert(0, current_label)
+        entry.select_range(0, tk.END)
+
+        def save():
+            new_label = entry.get().strip()
+            self.tree.item(item, values=(address, new_label))
+            for hist_entry in self.key_history:
+                if hist_entry["address"] == address:
+                    hist_entry["label"] = new_label
+                    break
+            if self.on_save:
+                self.on_save()
+            dialog.destroy()
+
+        entry.bind("<Return>", lambda e: save())
+        dbtn = ttk.Frame(df)
+        dbtn.pack(fill=tk.X)
+        ttk.Button(dbtn, text="Save", command=save).pack(side=tk.RIGHT)
+        ttk.Button(dbtn, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT, padx=(0, 6))
+
+        dialog.grab_set()
+        dialog.focus_force()
+        entry.focus_set()
+
+    def _add_selected(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showinfo("Select", "Select addresses to add.", parent=self.win)
+            return
+        addresses = []
+        for item in selected:
+            addr = self.tree.item(item, "values")[0]
+            if addr not in self.current_wallets:
+                addresses.append(addr)
+        if addresses:
+            self.on_add(addresses)
+        self._close()
+
+    def _close(self):
+        self.win.destroy()
+
+
 class SetupWindow:
     GPU_THREAD_OPTIONS = [("Off", 0), ("8K", 8192), ("16K", 16384), ("32K", 32768), ("65K", 65536)]
 
     def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None,
-                 initial_cores=None, gpu_available=False, initial_gpu_threads=0):
+                 initial_cores=None, gpu_available=False, initial_gpu_threads=0,
+                 key_history=None, on_save_history=None):
         self.root = root
         self.on_complete = on_complete
         self.on_cancel = on_cancel
         self._initial_cores = initial_cores
+        self.key_history = key_history or []
+        self.on_save_history = on_save_history
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
-        self.win.geometry("520x480")
+        self.win.geometry("520x510")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center(self.win)
@@ -90,8 +222,12 @@ class SetupWindow:
         self.entry.bind("<Return>", lambda e: self._add_address())
         ttk.Button(entry_frame, text="Add", command=self._add_address).pack(side=tk.RIGHT)
 
+        hist_frame = ttk.Frame(frame)
+        hist_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(hist_frame, text="Key History", command=self._show_history).pack(side=tk.LEFT)
+
         self.listbox = tk.Listbox(frame, font=("Consolas", 9), height=10, selectmode=tk.SINGLE)
-        self.listbox.pack(fill=tk.BOTH, expand=True, pady=(8, 4))
+        self.listbox.pack(fill=tk.BOTH, expand=True, pady=(4, 4))
         for w in existing_wallets:
             self.listbox.insert(tk.END, w)
 
@@ -110,6 +246,21 @@ class SetupWindow:
         x = (window.winfo_screenwidth() - w) // 2
         y = (window.winfo_screenheight() - h) // 2
         window.geometry(f"+{x}+{y}")
+
+    def _show_history(self):
+        if not self.key_history:
+            messagebox.showinfo("Key History", "No addresses in history yet.", parent=self.win)
+            return
+        current = list(self.listbox.get(0, tk.END))
+        KeyHistoryWindow(self.win, self.key_history, self._add_from_history,
+                         on_save=self.on_save_history, current_wallets=current)
+
+    def _add_from_history(self, addresses):
+        existing = set(self.listbox.get(0, tk.END))
+        for addr in addresses:
+            if addr not in existing:
+                self.listbox.insert(tk.END, addr)
+                existing.add(addr)
 
     def _add_address(self):
         addr = self.entry.get().strip()
@@ -180,6 +331,15 @@ class SetupWindow:
             self.root.quit()
 
 
+def _abbrev_hex(h: str) -> str:
+    h = h.lower()
+    if h.startswith("0x"):
+        h = h[2:]
+    if len(h) > 12:
+        return f"0x{h[:6]}...{h[-4:]}"
+    return f"0x{h}"
+
+
 def _format_duration(seconds: float) -> str:
     s = int(seconds)
     if s < 60:
@@ -204,7 +364,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("480x420")
+        self.win.geometry("560x580")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -212,12 +372,15 @@ class StatsWindow:
         frame = ttk.Frame(self.win, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(frame, text="Statistics", font=("Segoe UI", 16, "bold")).pack(pady=(0, 12))
+        ttk.Label(frame, text="Statistics", font=("Segoe UI", 16, "bold")).pack(pady=(0, 8))
 
-        self.stats_text = tk.Text(frame, font=("Consolas", 10), height=18, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
+        self.stats_text = tk.Text(frame, font=("Consolas", 10), height=16, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
         self.stats_text.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Button(frame, text="Close", command=self._close).pack(pady=(10, 0))
+        self.keyspace_canvas = tk.Canvas(frame, height=90, bd=1, relief=tk.SOLID, bg="white")
+        self.keyspace_canvas.pack(fill=tk.X, pady=(8, 0))
+
+        ttk.Button(frame, text="Close", command=self._close).pack(pady=(8, 0))
 
         self._update()
         self.win.grab_set()
@@ -325,12 +488,268 @@ class StatsWindow:
         self.stats_text.insert("1.0", "\n".join(lines))
         self.stats_text.config(state=tk.DISABLED)
 
+        self._draw_keyspace()
+
         if not self._closed:
             self.win.after(1000, self._update)
+
+    def _draw_keyspace(self):
+        c = self.keyspace_canvas
+        c.delete("all")
+        c.update_idletasks()
+        w = c.winfo_width() or 520
+        h = c.winfo_height() or 90
+        pad = 16
+        bar_x0, bar_x1 = pad, w - pad
+        bar_w = bar_x1 - bar_x0
+        bar_y0, bar_y1 = 10, 30
+
+        c.create_rectangle(bar_x0, bar_y0, bar_x1, bar_y1, fill="#e0e0e0", outline="#999")
+        c.create_text(bar_x0, bar_y0 - 2, text="0", anchor=tk.SW, font=("Consolas", 7), fill="#888")
+        c.create_text(bar_x1, bar_y0 - 2, text="2²⁵⁶", anchor=tk.SE, font=("Consolas", 7), fill="#888")
+
+        order_f = float(SECP256K1_ORDER)
+        markers = []
+
+        cpu_start_hex = self.state.get("cpu_start_key")
+        cpu_cur_hex = self.state.get("cpu_current_key")
+        if cpu_start_hex:
+            cpu_start = int(cpu_start_hex, 16)
+            cpu_cur = int(cpu_cur_hex, 16) if cpu_cur_hex else cpu_start
+            cpu_frac = cpu_start / order_f
+            markers.append(("CPU", "#2266cc", cpu_start, cpu_cur, cpu_frac))
+
+        gpu_start_hex = self.state.get("gpu_start_key")
+        gpu_cur_hex = self.state.get("gpu_current_key")
+        if gpu_start_hex:
+            gpu_start = int(gpu_start_hex, 16)
+            gpu_cur = int(gpu_cur_hex, 16) if gpu_cur_hex else gpu_start
+            gpu_frac = gpu_start / order_f
+            markers.append(("GPU", "#22aa44", gpu_start, gpu_cur, gpu_frac))
+
+        for i, (label, color, start, cur, frac) in enumerate(markers):
+            x = bar_x0 + frac * bar_w
+            x = max(bar_x0 + 1, min(bar_x1 - 1, x))
+            checked = cur - start
+            range_frac = checked / order_f
+            range_px = max(2, range_frac * bar_w)
+            c.create_rectangle(x, bar_y0 + 1, x + range_px, bar_y1 - 1, fill=color, outline="")
+            tri_y = bar_y1 + 2
+            c.create_polygon(x - 4, tri_y + 8, x + 4, tri_y + 8, x, tri_y, fill=color, outline="")
+            abbr = _abbrev_hex(hex(start))
+            checked_str = f"{checked:,}" if checked < 1_000_000_000 else f"{checked:.2e}"
+            label_y = bar_y1 + 12 + i * 24
+            c.create_text(x, label_y, text=f"{label}: {abbr}", anchor=tk.N,
+                          font=("Consolas", 8), fill=color)
+            c.create_text(x, label_y + 11, text=f"checked: {checked_str}",
+                          anchor=tk.N, font=("Consolas", 7), fill="#666")
+
+        if len(markers) == 2:
+            _, _, s1, _, _ = markers[0]
+            _, _, s2, _, _ = markers[1]
+            dist = abs(s1 - s2)
+            if dist > 0:
+                log2_dist = math.log2(dist)
+                dist_text = f"Distance: ~2^{log2_dist:.1f} keys"
+            else:
+                dist_text = "Distance: 0 (same start!)"
+            c.create_text(w // 2, h - 4, text=dist_text, anchor=tk.S,
+                          font=("Consolas", 8, "bold"), fill="#333")
 
     def _close(self):
         self._closed = True
         self.win.destroy()
+
+
+class SettingsWindow:
+    """Lightweight dialog to change CPU/GPU thread counts without resetting keys."""
+    GPU_THREAD_OPTIONS = SetupWindow.GPU_THREAD_OPTIONS
+
+    def __init__(self, root: tk.Tk, state: dict, on_apply, gpu_available=False):
+        self.root = root
+        self.state = state
+        self.on_apply = on_apply
+
+        self.win = tk.Toplevel(root)
+        self.win.title("DollaDollaBill - Settings")
+        self.win.geometry("400x160")
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self._close)
+        self._center(self.win)
+
+        frame = ttk.Frame(self.win, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Hardware Settings", font=("Segoe UI", 14, "bold")).pack(pady=(0, 10))
+
+        hw_frame = ttk.Frame(frame)
+        hw_frame.pack(fill=tk.X, pady=(0, 8))
+
+        cores_row = ttk.Frame(hw_frame)
+        cores_row.pack(fill=tk.X, pady=(0, 4))
+        max_cores = os.cpu_count() or 1
+        ttk.Label(cores_row, text="CPU cores:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        self.cores_var = tk.IntVar(value=state.get("num_cores", max(1, max_cores - 1)))
+        ttk.Spinbox(cores_row, from_=0, to=max_cores, textvariable=self.cores_var,
+                     width=4, font=("Segoe UI", 10)).pack(side=tk.RIGHT)
+
+        gpu_row = ttk.Frame(hw_frame)
+        gpu_row.pack(fill=tk.X)
+        ttk.Label(gpu_row, text="GPU threads:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        if gpu_available:
+            cur_gpu = state.get("num_gpu_threads", 0)
+            default_label = "Off"
+            for label, val in self.GPU_THREAD_OPTIONS:
+                if val == cur_gpu:
+                    default_label = label
+                    break
+            self.gpu_var = tk.StringVar(value=default_label)
+            ttk.Combobox(gpu_row, textvariable=self.gpu_var, width=6,
+                         values=[l for l, _ in self.GPU_THREAD_OPTIONS],
+                         state="readonly", font=("Segoe UI", 10)).pack(side=tk.RIGHT)
+        else:
+            self.gpu_var = tk.StringVar(value="Off")
+            ttk.Label(gpu_row, text="(no CUDA)", font=("Segoe UI", 9),
+                      foreground="gray").pack(side=tk.RIGHT)
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(btn_frame, text="Apply", command=self._apply).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_frame, text="Cancel", command=self._close).pack(side=tk.RIGHT)
+
+        self.win.grab_set()
+        self.win.focus_force()
+
+    def _center(self, window):
+        window.update_idletasks()
+        w, h = window.winfo_width(), window.winfo_height()
+        x = (window.winfo_screenwidth() - w) // 2
+        y = (window.winfo_screenheight() - h) // 2
+        window.geometry(f"+{x}+{y}")
+
+    def _apply(self):
+        num_cores = self.cores_var.get()
+        gpu_threads = 0
+        for label, val in self.GPU_THREAD_OPTIONS:
+            if label == self.gpu_var.get():
+                gpu_threads = val
+                break
+        if num_cores == 0 and gpu_threads == 0:
+            messagebox.showwarning("No Hardware",
+                                   "Select at least one CPU core or enable GPU threads.",
+                                   parent=self.win)
+            return
+        self.win.destroy()
+        self.on_apply(num_cores, gpu_threads)
+
+    def _close(self):
+        self.win.destroy()
+
+
+class ManageKeysWindow:
+    def __init__(self, root: tk.Tk, wallets: list, key_history: list,
+                 on_apply, on_cancel=None, on_save_history=None):
+        self.root = root
+        self.on_apply = on_apply
+        self.on_cancel = on_cancel
+        self.key_history = key_history
+        self.on_save_history = on_save_history
+
+        self.win = tk.Toplevel(root)
+        self.win.title("DollaDollaBill - Manage Keys")
+        self.win.geometry("520x400")
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._center(self.win)
+
+        frame = ttk.Frame(self.win, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Manage Target Keys", font=("Segoe UI", 14, "bold")).pack(pady=(0, 4))
+        ttk.Label(frame, text="Add or remove wallet addresses for the current run.",
+                  font=("Segoe UI", 9), foreground="gray").pack(pady=(0, 8))
+
+        entry_frame = ttk.Frame(frame)
+        entry_frame.pack(fill=tk.X)
+        self.entry = ttk.Entry(entry_frame, font=("Consolas", 10))
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.entry.bind("<Return>", lambda e: self._add_address())
+        ttk.Button(entry_frame, text="Add", command=self._add_address).pack(side=tk.RIGHT)
+
+        hist_frame = ttk.Frame(frame)
+        hist_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(hist_frame, text="Key History", command=self._show_history).pack(side=tk.LEFT)
+
+        self.listbox = tk.Listbox(frame, font=("Consolas", 9), height=12, selectmode=tk.SINGLE)
+        self.listbox.pack(fill=tk.BOTH, expand=True, pady=(4, 4))
+        for w in wallets:
+            self.listbox.insert(tk.END, w)
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(btn_frame, text="Remove Selected", command=self._remove_selected).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Apply", command=self._apply).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(btn_frame, text="Cancel", command=self._on_close).pack(side=tk.RIGHT)
+
+        self.win.grab_set()
+        self.win.focus_force()
+
+    def _center(self, window):
+        window.update_idletasks()
+        w, h = window.winfo_width(), window.winfo_height()
+        x = (window.winfo_screenwidth() - w) // 2
+        y = (window.winfo_screenheight() - h) // 2
+        window.geometry(f"+{x}+{y}")
+
+    def _show_history(self):
+        if not self.key_history:
+            messagebox.showinfo("Key History", "No addresses in history yet.", parent=self.win)
+            return
+        current = list(self.listbox.get(0, tk.END))
+        KeyHistoryWindow(self.win, self.key_history, self._add_from_history,
+                         on_save=self.on_save_history, current_wallets=current)
+
+    def _add_from_history(self, addresses):
+        existing = set(self.listbox.get(0, tk.END))
+        for addr in addresses:
+            if addr not in existing:
+                self.listbox.insert(tk.END, addr)
+                existing.add(addr)
+
+    def _add_address(self):
+        addr = self.entry.get().strip()
+        if not addr:
+            return
+        if not validate_bitcoin_address(addr):
+            messagebox.showwarning("Invalid Address",
+                                   f"'{addr}' does not look like a valid Bitcoin address.\n\n"
+                                   "Expected formats:\n  1... (P2PKH)\n  3... (P2SH)\n  bc1q... (Bech32)",
+                                   parent=self.win)
+            return
+        existing = list(self.listbox.get(0, tk.END))
+        if addr in existing:
+            messagebox.showinfo("Duplicate", "This address is already in the list.", parent=self.win)
+            return
+        self.listbox.insert(tk.END, addr)
+        self.entry.delete(0, tk.END)
+
+    def _remove_selected(self):
+        sel = self.listbox.curselection()
+        if sel:
+            self.listbox.delete(sel[0])
+
+    def _apply(self):
+        wallets = list(self.listbox.get(0, tk.END))
+        if not wallets:
+            messagebox.showwarning("No Wallets", "Please add at least one wallet address.", parent=self.win)
+            return
+        self.win.destroy()
+        self.on_apply(wallets)
+
+    def _on_close(self):
+        self.win.destroy()
+        if self.on_cancel:
+            self.on_cancel()
 
 
 class AlertWindow:

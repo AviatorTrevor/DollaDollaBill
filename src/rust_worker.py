@@ -189,6 +189,12 @@ class RustWorkerPool:
     def stop(self):
         self._alive = False
         if self._handle:
+            stats = _lib.pool_get_stats(self._handle)
+            self.state["total_guesses"] = self._prev_guesses + stats.total_guesses
+            self.state["total_guess_time_ns"] = self._prev_guess_ns + stats.total_guess_ns
+            self.state["total_check_time_ns"] = self._prev_check_ns + stats.total_check_ns
+            start_int = int(self.state.get("start_key", "0x1"), 16)
+            self.state["current_key"] = hex(start_int + stats.total_guesses)
             _lib.pool_stop(self._handle)
             _lib.pool_destroy(self._handle)
             self._handle = None

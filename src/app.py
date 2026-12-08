@@ -2,8 +2,8 @@ import os
 import tkinter as tk
 from tkinter import messagebox
 
-from src.gui import AlertWindow, SetupWindow, StatsWindow
-from src.state import load_state, save_state
+from src.gui import AlertWindow, ManageKeysWindow, SettingsWindow, SetupWindow, StatsWindow
+from src.state import load_state, save_state, update_key_history
 from src.tray import TrayIcon
 
 USE_CUDA = False
@@ -65,20 +65,26 @@ class App:
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
         SetupWindow(self.root, existing, self._on_setup_complete,
-                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads)
+                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
+                    key_history=self.state.get("key_history", []),
+                    on_save_history=lambda: save_state(self.state))
 
     def _show_setup_from_tray(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
         SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None,
-                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads)
+                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
+                    key_history=self.state.get("key_history", []),
+                    on_save_history=lambda: save_state(self.state))
 
     def _on_setup_complete(self, wallets, num_cores, gpu_threads):
+        update_key_history(self.state, wallets)
         self._reset_state(wallets, num_cores, gpu_threads)
         self._start_tray()
 
     def _on_setup_from_tray(self, wallets, num_cores, gpu_threads):
+        update_key_history(self.state, wallets)
         self._reset_state(wallets, num_cores, gpu_threads)
         self._start_pool()
 
@@ -105,6 +111,8 @@ class App:
             on_restart=self._restart,
             on_quit=self._quit,
             get_status=lambda: self.state.get("status", "idle"),
+            on_settings=self._show_settings,
+            on_manage_keys=self._manage_keys,
         )
         self.tray.start()
 
@@ -153,6 +161,59 @@ class App:
 
     def _on_key_found(self, address, private_key):
         self.root.after(0, lambda: AlertWindow(self.root, address, private_key))
+
+    def _show_settings(self):
+        self.root.after(0, self._do_show_settings)
+
+    def _do_show_settings(self):
+        was_running = self.state.get("status") == "running"
+        if was_running:
+            self._pause()
+        SettingsWindow(self.root, self.state, self._on_settings_applied, gpu_available=USE_CUDA)
+
+    def _on_settings_applied(self, num_cores, gpu_threads):
+        if self.pool:
+            self.pool.stop()
+            self.pool = None
+        self.state["num_cores"] = num_cores
+        self.state["num_gpu_threads"] = gpu_threads
+        save_state(self.state)
+        self._start_pool()
+        if self.tray:
+            self.tray.update_icon()
+
+    def _manage_keys(self):
+        self.root.after(0, self._do_manage_keys)
+
+    def _do_manage_keys(self):
+        self._was_running_before_manage = self.state.get("status") == "running"
+        if self._was_running_before_manage:
+            self._pause()
+        ManageKeysWindow(
+            self.root,
+            wallets=list(self.state.get("wallets", [])),
+            key_history=self.state.get("key_history", []),
+            on_apply=self._on_manage_keys_applied,
+            on_cancel=self._on_manage_keys_cancel,
+            on_save_history=lambda: save_state(self.state),
+        )
+
+    def _on_manage_keys_applied(self, wallets):
+        update_key_history(self.state, wallets)
+        if self.pool:
+            self.pool.stop()
+            self.pool = None
+        self.state["wallets"] = wallets
+        save_state(self.state)
+        self._start_pool()
+        if self.tray:
+            self.tray.update_icon()
+
+    def _on_manage_keys_cancel(self):
+        if getattr(self, "_was_running_before_manage", False):
+            self._start_pool()
+            if self.tray:
+                self.tray.update_icon()
 
     def _show_stats(self):
         pool_names = getattr(self.pool, "pool_names", []) if self.pool else []
