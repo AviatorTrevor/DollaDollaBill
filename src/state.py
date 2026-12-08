@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 
 STATE_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), "DollaDollaBill")
@@ -18,7 +19,11 @@ DEFAULT_STATE = {
     "status": "idle",
     "checked_ranges": [],
     "key_history": [],
+    "utilization_pct": 100,
 }
+
+# The monitor thread and tray callbacks both save; serialize them so the temp file is not shared.
+_save_lock = threading.Lock()
 
 
 def _ensure_dir():
@@ -43,12 +48,13 @@ def load_state() -> dict:
 def save_state(state: dict):
     _ensure_dir()
     temp = STATE_FILE + ".tmp"
-    try:
-        with open(temp, "w") as f:
-            json.dump(state, f, indent=2)
-        os.replace(temp, STATE_FILE)
-    except OSError:
-        pass
+    with _save_lock:
+        try:
+            with open(temp, "w") as f:
+                json.dump(state, f, indent=2)
+            os.replace(temp, STATE_FILE)
+        except OSError:
+            pass
 
 
 def update_key_history(state: dict, wallets: list[str]):

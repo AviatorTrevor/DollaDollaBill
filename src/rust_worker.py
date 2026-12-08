@@ -11,6 +11,7 @@ from src.bitcoin_utils import (
     private_key_to_addresses,
 )
 from src.state import save_found_key, save_state
+from src.throttle import UTILIZATION_DEFAULT, clamp_utilization
 
 SAVE_INTERVAL_SEC = 5
 
@@ -31,6 +32,7 @@ class _PoolConfig(ctypes.Structure):
         ("script_count", ctypes.c_uint32),
         ("start_key", ctypes.POINTER(ctypes.c_uint8)),
         ("num_threads", ctypes.c_uint32),
+        ("utilization_pct", ctypes.c_uint32),
     ]
 
 
@@ -54,12 +56,17 @@ def _load_dll():
     for path in _DLL_SEARCH:
         if os.path.exists(path):
             lib = ctypes.CDLL(path)
+            if not hasattr(lib, "pool_set_utilization"):
+                print(f"Rust core: {path} is from an older build - rebuild it with build.bat. CPU search disabled.")
+                return None
             lib.pool_create.restype = ctypes.c_void_p
             lib.pool_create.argtypes = [ctypes.POINTER(_PoolConfig)]
             lib.pool_pause.restype = None
             lib.pool_pause.argtypes = [ctypes.c_void_p]
             lib.pool_resume.restype = None
             lib.pool_resume.argtypes = [ctypes.c_void_p]
+            lib.pool_set_utilization.restype = None
+            lib.pool_set_utilization.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
             lib.pool_stop.restype = None
             lib.pool_stop.argtypes = [ctypes.c_void_p]
             lib.pool_get_stats.restype = _PoolStats
@@ -93,7 +100,9 @@ class RustWorkerPool:
         self.on_found = on_found
         self.auto_save = auto_save
         self.num_cores = num_cores or state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
+        self._utilization = clamp_utilization(state.get("utilization_pct", UTILIZATION_DEFAULT))
         self._handle = None
+        self._lock = threading.Lock()  # tray callbacks and stop() can reach the handle from different threads
         self._monitor_thread = None
         self._alive = False
 
@@ -130,6 +139,7 @@ class RustWorkerPool:
             script_count=s_count,
             start_key=start_arr,
             num_threads=self.num_cores,
+            utilization_pct=self._utilization,
         )
 
         self._handle = _lib.pool_create(ctypes.byref(config))
@@ -173,34 +183,43 @@ class RustWorkerPool:
         self.on_found(address, pk_hex)
 
     def pause(self):
-        if self._handle:
-            _lib.pool_pause(self._handle)
+        with self._lock:
+            if self._handle:
+                _lib.pool_pause(self._handle)
         self.state["status"] = "paused"
         if self.auto_save:
             save_state(self.state)
 
     def resume(self):
-        if self._handle:
-            _lib.pool_resume(self._handle)
+        with self._lock:
+            if self._handle:
+                _lib.pool_resume(self._handle)
         self.state["status"] = "running"
         if self.auto_save:
             save_state(self.state)
+
+    def set_utilization(self, pct: int):
+        self._utilization = clamp_utilization(pct)
+        with self._lock:
+            if self._handle:
+                _lib.pool_set_utilization(self._handle, self._utilization)
 
     def stop(self):
         self._alive = False
         if self._monitor_thread:
             self._monitor_thread.join(timeout=10)
             self._monitor_thread = None
-        if self._handle:
-            stats = _lib.pool_get_stats(self._handle)
-            self.state["total_guesses"] = self._prev_guesses + stats.total_guesses
-            self.state["total_guess_time_ns"] = self._prev_guess_ns + stats.total_guess_ns
-            self.state["total_check_time_ns"] = self._prev_check_ns + stats.total_check_ns
-            start_int = int(self.state.get("start_key", "0x1"), 16)
-            self.state["current_key"] = hex(start_int + stats.total_guesses)
-            _lib.pool_stop(self._handle)
-            _lib.pool_destroy(self._handle)
-            self._handle = None
+        with self._lock:
+            if self._handle:
+                stats = _lib.pool_get_stats(self._handle)
+                self.state["total_guesses"] = self._prev_guesses + stats.total_guesses
+                self.state["total_guess_time_ns"] = self._prev_guess_ns + stats.total_guess_ns
+                self.state["total_check_time_ns"] = self._prev_check_ns + stats.total_check_ns
+                start_int = int(self.state.get("start_key", "0x1"), 16)
+                self.state["current_key"] = hex(start_int + stats.total_guesses)
+                _lib.pool_stop(self._handle)
+                _lib.pool_destroy(self._handle)
+                self._handle = None
         if self.auto_save:
             save_state(self.state)
 

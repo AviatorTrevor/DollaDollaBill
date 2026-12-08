@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,6 +9,13 @@ use secp256k1::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 
 const BATCH_SIZE: u64 = 10_000;
+
+// Utilization throttle: a thread works for about THROTTLE_WINDOW, then sleeps so that the busy
+// share of wall time matches utilization_pct. The clock is read only every THROTTLE_CHECK_EVERY
+// keys (a power of two), and long sleeps are split so a stop request is noticed quickly.
+const THROTTLE_WINDOW: Duration = Duration::from_millis(10);
+const THROTTLE_CHECK_EVERY: u64 = 64;
+const THROTTLE_SLEEP_STEP: Duration = Duration::from_millis(20);
 
 #[repr(C)]
 pub struct PoolConfig {
@@ -20,6 +27,7 @@ pub struct PoolConfig {
     script_count: u32,
     start_key: *const u8,
     num_threads: u32,
+    utilization_pct: u32,
 }
 
 #[repr(C)]
@@ -39,6 +47,7 @@ pub struct FoundResult {
 struct PoolInner {
     running: AtomicBool,
     paused: AtomicBool,
+    utilization: AtomicU32,
     total_guesses: AtomicU64,
     total_guess_ns: AtomicU64,
     total_check_ns: AtomicU64,
@@ -86,6 +95,25 @@ fn flush(state: &PoolInner, count: u64, guess_ns: u64, check_ns: u64) {
     }
 }
 
+/// Called after a window of work. Sleeps so that the busy share of wall time matches the
+/// pool's utilization, then starts a new window.
+fn throttle(state: &PoolInner, window_start: &mut Instant) {
+    let pct = state.utilization.load(Ordering::Relaxed).clamp(1, 100) as u64;
+    if pct < 100 {
+        let busy = window_start.elapsed();
+        let idle = busy.mul_f64((100 - pct) as f64 / pct as f64);
+        let deadline = Instant::now() + idle;
+        while state.running.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            thread::sleep((deadline - now).min(THROTTLE_SLEEP_STEP));
+        }
+    }
+    *window_start = Instant::now();
+}
+
 fn worker_fn(
     worker_id: usize,
     num_workers: usize,
@@ -126,14 +154,19 @@ fn worker_fn(
     let mut local_guess_ns = 0u64;
     let mut local_check_ns = 0u64;
     let mut need_advance = false;
+    let mut window_start = Instant::now();
+    let mut iterations = 0u64;
 
     while state.running.load(Ordering::Relaxed) {
-        while state.paused.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(50));
-            if !state.running.load(Ordering::Relaxed) {
-                flush(&state, local_count, local_guess_ns, local_check_ns);
-                return;
+        if state.paused.load(Ordering::Relaxed) {
+            while state.paused.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(50));
+                if !state.running.load(Ordering::Relaxed) {
+                    flush(&state, local_count, local_guess_ns, local_check_ns);
+                    return;
+                }
             }
+            window_start = Instant::now(); // time spent paused is not work
         }
 
         let t0 = Instant::now();
@@ -195,6 +228,11 @@ fn worker_fn(
             local_guess_ns = 0;
             local_check_ns = 0;
         }
+
+        iterations += 1;
+        if iterations % THROTTLE_CHECK_EVERY == 0 && window_start.elapsed() >= THROTTLE_WINDOW {
+            throttle(&state, &mut window_start);
+        }
     }
 
     flush(&state, local_count, local_guess_ns, local_check_ns);
@@ -220,6 +258,7 @@ pub extern "C" fn pool_create(config: *const PoolConfig) -> *mut PoolInner {
     let inner = Arc::new(PoolInner {
         running: AtomicBool::new(true),
         paused: AtomicBool::new(false),
+        utilization: AtomicU32::new(config.utilization_pct.clamp(1, 100)),
         total_guesses: AtomicU64::new(0),
         total_guess_ns: AtomicU64::new(0),
         total_check_ns: AtomicU64::new(0),
@@ -251,6 +290,13 @@ pub extern "C" fn pool_create(config: *const PoolConfig) -> *mut PoolInner {
 pub extern "C" fn pool_pause(pool: *mut PoolInner) {
     if !pool.is_null() {
         unsafe { &*pool }.paused.store(true, Ordering::Relaxed);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn pool_set_utilization(pool: *mut PoolInner, utilization_pct: u32) {
+    if !pool.is_null() {
+        unsafe { &*pool }.utilization.store(utilization_pct.clamp(1, 100), Ordering::Relaxed);
     }
 }
 

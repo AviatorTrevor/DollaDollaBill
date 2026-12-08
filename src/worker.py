@@ -14,6 +14,12 @@ from src.bitcoin_utils import (
     private_key_to_addresses,
 )
 from src.state import save_found_key, save_state
+from src.throttle import (
+    THROTTLE_WINDOW_SEC,
+    UTILIZATION_DEFAULT,
+    clamp_utilization,
+    throttle_sleep,
+)
 
 FLUSH_INTERVAL = 500
 SAVE_INTERVAL_SEC = 5
@@ -36,11 +42,13 @@ def _worker_fn(
     shared_count,
     shared_guess_ns,
     shared_check_ns,
+    utilization,
 ):
     current = start_key + worker_id
     local_count = 0
     local_guess_ns = 0
     local_check_ns = 0
+    window_start = time.perf_counter()
 
     has_uncompressed = bool(uncompressed_targets)
     has_script = bool(script_targets)
@@ -52,6 +60,7 @@ def _worker_fn(
                 break
             if not pause_event.is_set():
                 continue
+            window_start = time.perf_counter()  # time spent paused is not work
 
         t0 = time.perf_counter_ns()
         try:
@@ -110,6 +119,11 @@ def _worker_fn(
             local_guess_ns = 0
             local_check_ns = 0
 
+        now = time.perf_counter()
+        if now - window_start >= THROTTLE_WINDOW_SEC:
+            throttle_sleep(now - window_start, utilization.value, stop_event.is_set)
+            window_start = time.perf_counter()
+
     if local_count > 0:
         with shared_count.get_lock():
             shared_count.value += local_count
@@ -139,6 +153,9 @@ class WorkerPool:
         self.pause_event = multiprocessing.Event()
         self.pause_event.set()
         self.found_queue = multiprocessing.Queue()
+        # Read by every worker process; a plain int, so reads and writes need no lock.
+        self.utilization = multiprocessing.Value(
+            "i", clamp_utilization(state.get("utilization_pct", UTILIZATION_DEFAULT)), lock=False)
 
         self._h160_to_address = {}
         for addr in state.get("wallets", []):
@@ -181,6 +198,7 @@ class WorkerPool:
                     self.shared_count,
                     self.shared_guess_ns,
                     self.shared_check_ns,
+                    self.utilization,
                 ),
                 daemon=True,
             )
@@ -244,6 +262,9 @@ class WorkerPool:
         self.pause_event.set()
         self.state["status"] = "running"
         save_state(self.state)
+
+    def set_utilization(self, pct: int):
+        self.utilization.value = clamp_utilization(pct)
 
     def stop(self):
         self._alive = False

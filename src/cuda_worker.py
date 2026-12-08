@@ -13,10 +13,13 @@ from src.bitcoin_utils import (
     private_key_to_addresses,
 )
 from src.state import save_found_key, save_state
+from src.throttle import UTILIZATION_DEFAULT, clamp_utilization, idle_seconds
 
 SAVE_INTERVAL_SEC = 5
 NUM_GPU_THREADS = 8192
 THREADS_PER_BLOCK = 256
+# GPU time per slice. Pause and stop take effect within about one slice.
+SLICE_NS = 100_000_000
 
 _DLL_SEARCH = [
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gpu", "dolladollabill_gpu.dll"),
@@ -46,6 +49,9 @@ def _load_dll():
     for path in _DLL_SEARCH:
         if os.path.exists(path):
             lib = ctypes.CDLL(path)
+            if not hasattr(lib, "gpu_pool_run_slice"):
+                print(f"GPU: {path} is from an older build - rebuild it with gpu\\build.bat. GPU search disabled.")
+                return None
             lib.gpu_pool_create.restype = ctypes.c_void_p
             lib.gpu_pool_create.argtypes = [ctypes.c_uint32]
             lib.gpu_pool_set_starts.restype = None
@@ -54,12 +60,8 @@ def _load_dll():
             lib.gpu_pool_set_step.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8)]
             lib.gpu_pool_set_targets.restype = None
             lib.gpu_pool_set_targets.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint32]
-            lib.gpu_pool_launch.restype = None
-            lib.gpu_pool_launch.argtypes = [ctypes.c_void_p]
-            lib.gpu_pool_pause.restype = None
-            lib.gpu_pool_pause.argtypes = [ctypes.c_void_p]
-            lib.gpu_pool_resume.restype = None
-            lib.gpu_pool_resume.argtypes = [ctypes.c_void_p]
+            lib.gpu_pool_run_slice.restype = ctypes.c_int
+            lib.gpu_pool_run_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
             lib.gpu_pool_stop.restype = None
             lib.gpu_pool_stop.argtypes = [ctypes.c_void_p]
             lib.gpu_pool_get_stats.restype = _PoolStats
@@ -107,10 +109,16 @@ class CudaWorkerPool:
         self.on_found = on_found
         self.auto_save = auto_save
         self._handle = None
+        self._driver_thread = None
         self._monitor_thread = None
         self._alive = False
         self._grid_stride = num_gpu_threads or NUM_GPU_THREADS
         self._start_key_int = 0
+        self._utilization = clamp_utilization(state.get("utilization_pct", UTILIZATION_DEFAULT))
+        # _run_gate is cleared while paused. _wake ends the rest between slices early when the pool
+        # stops or the utilization changes.
+        self._run_gate = threading.Event()
+        self._wake = threading.Event()
 
         self._prev_guesses = state.get("total_guesses", 0)
         self._prev_guess_ns = state.get("total_guess_time_ns", 0)
@@ -153,15 +161,34 @@ class CudaWorkerPool:
             targets_arr = (ctypes.c_uint8 * len(flat))(*flat)
             _lib.gpu_pool_set_targets(self._handle, targets_arr, len(all_targets))
 
-        _lib.gpu_pool_launch(self._handle)
         self._alive = True
+        self._run_gate.set()
         self.state["status"] = "running"
         if self.auto_save:
             save_state(self.state)
 
+        self._driver_thread = threading.Thread(target=self._drive, daemon=True)
+        self._driver_thread.start()
         self._monitor_thread = threading.Thread(target=self._monitor, daemon=True)
         self._monitor_thread.start()
-        print(f"GPU: Kernel launched with {self._grid_stride} threads")
+        print(f"GPU: Search running with {self._grid_stride} threads")
+
+    def _drive(self):
+        """Runs the search in slices, resting between them so the GPU is busy for the utilization share of the time."""
+        while self._alive:
+            self._run_gate.wait()
+            if not self._alive:
+                break
+            t0 = time.perf_counter()
+            err = _lib.gpu_pool_run_slice(self._handle, SLICE_NS)
+            if err != 0:
+                print(f"GPU: CUDA error {err} during search - GPU search stopped")
+                break
+            busy = time.perf_counter() - t0
+            self._wake.clear()  # cleared before reading the utilization, so a change is never missed
+            idle = idle_seconds(busy, self._utilization)
+            if idle > 0:
+                self._wake.wait(idle)
 
     def _monitor(self):
         while self._alive:
@@ -201,26 +228,37 @@ class CudaWorkerPool:
         self.on_found(address, pk_hex)
 
     def pause(self):
-        if self._handle:
-            _lib.gpu_pool_pause(self._handle)
+        self._run_gate.clear()
         self.state["status"] = "paused"
         if self.auto_save:
             save_state(self.state)
 
     def resume(self):
-        if self._handle:
-            _lib.gpu_pool_resume(self._handle)
         self.state["status"] = "running"
+        self._run_gate.set()
         if self.auto_save:
             save_state(self.state)
 
+    def set_utilization(self, pct: int):
+        self._utilization = clamp_utilization(pct)
+        self._wake.set()
+
     def stop(self):
         self._alive = False
+        self._run_gate.set()
+        self._wake.set()
+        if self._handle:
+            _lib.gpu_pool_stop(self._handle)  # ends the slice in progress, if any
+        driver_stuck = False
+        if self._driver_thread:
+            self._driver_thread.join(timeout=10)
+            driver_stuck = self._driver_thread.is_alive()
+            self._driver_thread = None
         if self._monitor_thread:
             self._monitor_thread.join(timeout=10)
             self._monitor_thread = None
-        if self._handle:
-            _lib.gpu_pool_stop(self._handle)
+        # Never free the pool while the driver may still be inside a CUDA call on it.
+        if self._handle and not driver_stuck:
             _lib.gpu_pool_destroy(self._handle)
             self._handle = None
         if self.auto_save:

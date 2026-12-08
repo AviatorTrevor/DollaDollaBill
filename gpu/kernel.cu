@@ -26,7 +26,6 @@ __device__ int match_targets(const uint8_t h[20], const uint8_t *targets, uint32
 
 struct GpuControl {
     volatile int running;
-    volatile int paused;
     int found;
     uint32_t found_tid;
     unsigned long long found_step;
@@ -34,15 +33,30 @@ struct GpuControl {
     unsigned long long total_guesses;
 };
 
+// GPU clock in nanoseconds; bounds how long one slice of the search runs.
+__device__ __forceinline__ unsigned long long gpu_time_ns() {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
+
+// One slice of the search. Each thread resumes from d_starts[tid] and d_steps[tid], checks keys
+// until slice_ns of GPU time has passed (or the pool is stopped), then saves where it got to so the
+// next slice carries on from the following key. The host decides how long to rest between slices,
+// which is what keeps the GPU's busy share at the utilization setting.
 __global__ void search_kernel(
     GpuControl *ctrl,
-    const point_aff *d_starts,
+    point_aff *d_starts,
+    unsigned long long *d_steps,
     const point_aff *d_step,
     const uint8_t *d_targets,
     uint32_t num_targets,
-    uint32_t keys_per_batch
+    uint32_t num_threads,
+    uint32_t keys_per_batch,
+    unsigned long long slice_ns
 ) {
     uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= num_threads) return;
 
     point_jac cur;
     cur.x = d_starts[tid].x;
@@ -51,13 +65,10 @@ __global__ void search_kernel(
     cur.z.v[0] = 1;
 
     point_aff step = *d_step;
-    unsigned long long my_step = 0;
+    unsigned long long my_step = d_steps[tid];
 
-    while (ctrl->running) {
-        while (ctrl->paused) {
-            if (!ctrl->running) return;
-        }
-
+    const unsigned long long slice_begin = gpu_time_ns();
+    while (ctrl->running && gpu_time_ns() - slice_begin < slice_ns) {
         for (uint32_t b = 0; b < keys_per_batch; b++) {
             point_aff aff;
             ec_to_affine(&aff, &cur);
@@ -82,6 +93,12 @@ __global__ void search_kernel(
 
         atomicAdd(&ctrl->total_guesses, (unsigned long long)keys_per_batch);
     }
+
+    // Save the position: cur is the key that comes next, my_step its index.
+    point_aff resume;
+    ec_to_affine(&resume, &cur);
+    d_starts[tid] = resume;
+    d_steps[tid] = my_step;
 }
 
 // ----- Host-side C API -----
@@ -90,12 +107,12 @@ struct GpuPool {
     GpuControl *h_ctrl;
     GpuControl *d_ctrl;
     point_aff *d_starts;
+    unsigned long long *d_steps;
     point_aff *d_step;
     uint8_t *d_targets;
     uint32_t num_targets;
     uint32_t num_threads;
     cudaStream_t stream;
-    int launched;
 };
 
 extern "C" {
@@ -124,6 +141,14 @@ struct FoundResult {
 };
 
 __declspec(dllexport) GpuPool* gpu_pool_create(uint32_t num_threads) {
+    // Set once per process, before the first CUDA call. Blocking sync makes the host thread sleep
+    // while a slice runs instead of spinning a CPU core. Mapped memory is needed for the counters.
+    static int device_flags_set = 0;
+    if (!device_flags_set) {
+        cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync | cudaDeviceMapHost);
+        device_flags_set = 1;
+    }
+
     GpuPool *pool = (GpuPool*)calloc(1, sizeof(GpuPool));
 
     cudaHostAlloc(&pool->h_ctrl, sizeof(GpuControl), cudaHostAllocMapped);
@@ -133,12 +158,13 @@ __declspec(dllexport) GpuPool* gpu_pool_create(uint32_t num_threads) {
 
     pool->num_threads = num_threads;
     cudaMalloc(&pool->d_starts, num_threads * sizeof(point_aff));
+    cudaMalloc(&pool->d_steps, num_threads * sizeof(unsigned long long));
+    cudaMemset(pool->d_steps, 0, num_threads * sizeof(unsigned long long));
     cudaMalloc(&pool->d_step, sizeof(point_aff));
     pool->d_targets = NULL;
     pool->num_targets = 0;
 
     cudaStreamCreate(&pool->stream);
-    pool->launched = 0;
     return pool;
 }
 
@@ -196,8 +222,10 @@ __declspec(dllexport) const char* gpu_pool_get_error() {
     return cudaGetErrorString(err);
 }
 
-__declspec(dllexport) void gpu_pool_launch(GpuPool *pool) {
-    if (!pool || pool->launched) return;
+// Runs one slice of the search for slice_ns of GPU time and returns once it has finished.
+// Returns 0 on success, otherwise a cudaError_t value. Returns at once if the pool was stopped.
+__declspec(dllexport) int gpu_pool_run_slice(GpuPool *pool, unsigned long long slice_ns) {
+    if (!pool || !pool->h_ctrl || !pool->h_ctrl->running) return 0;
 
     uint32_t threads_per_block = 256;
     uint32_t blocks = (pool->num_threads + threads_per_block - 1) / threads_per_block;
@@ -205,29 +233,19 @@ __declspec(dllexport) void gpu_pool_launch(GpuPool *pool) {
 
     cudaGetLastError();
     search_kernel<<<blocks, threads_per_block, 0, pool->stream>>>(
-        pool->d_ctrl, pool->d_starts, pool->d_step,
-        pool->d_targets, pool->num_targets,
-        keys_per_batch
+        pool->d_ctrl, pool->d_starts, pool->d_steps, pool->d_step,
+        pool->d_targets, pool->num_targets, pool->num_threads,
+        keys_per_batch, slice_ns
     );
-    pool->launched = 1;
-}
-
-__declspec(dllexport) void gpu_pool_pause(GpuPool *pool) {
-    if (pool && pool->h_ctrl) pool->h_ctrl->paused = 1;
-}
-
-__declspec(dllexport) void gpu_pool_resume(GpuPool *pool) {
-    if (pool && pool->h_ctrl) pool->h_ctrl->paused = 0;
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) return (int)err;
+    return (int)cudaStreamSynchronize(pool->stream);
 }
 
 __declspec(dllexport) void gpu_pool_stop(GpuPool *pool) {
     if (!pool || !pool->h_ctrl) return;
     pool->h_ctrl->running = 0;
-    pool->h_ctrl->paused = 0;
-    if (pool->launched) {
-        cudaStreamSynchronize(pool->stream);
-        pool->launched = 0;
-    }
+    cudaStreamSynchronize(pool->stream);
 }
 
 __declspec(dllexport) PoolStats gpu_pool_get_stats(const GpuPool *pool) {
@@ -261,6 +279,7 @@ __declspec(dllexport) void gpu_pool_destroy(GpuPool *pool) {
     gpu_pool_stop(pool);
     if (pool->d_targets) cudaFree(pool->d_targets);
     if (pool->d_starts) cudaFree(pool->d_starts);
+    if (pool->d_steps) cudaFree(pool->d_steps);
     if (pool->d_step) cudaFree(pool->d_step);
     if (pool->h_ctrl) cudaFreeHost(pool->h_ctrl);
     if (pool->stream) cudaStreamDestroy(pool->stream);

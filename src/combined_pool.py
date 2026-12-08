@@ -102,6 +102,10 @@ class CombinedPool:
         self.state["status"] = "running"
         save_state(self.state)
 
+    def set_utilization(self, pct: int):
+        for _, pool, _ in self._pools:
+            pool.set_utilization(pct)
+
     def _aggregate_stats(self):
         total_guesses = 0
         total_guess_ns = 0

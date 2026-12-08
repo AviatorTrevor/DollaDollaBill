@@ -5,6 +5,7 @@ from tkinter import messagebox
 from src.gui import (AlertWindow, ManageKeysWindow, SettingsWindow, SetupWindow, StatsWindow,
                      UpdateAvailableWindow)
 from src.state import load_state, save_state, update_key_history
+from src.throttle import UTILIZATION_DEFAULT, clamp_utilization
 from src.tray import TrayIcon
 from src.version import GITHUB_URL, check_for_update, format_update_message
 
@@ -82,34 +83,41 @@ class App:
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
+        utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
         SetupWindow(self.root, existing, self._on_setup_complete,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
-                    on_save_history=lambda: save_state(self.state))
+                    on_save_history=lambda: save_state(self.state),
+                    initial_utilization=utilization)
 
     def _show_setup_from_tray(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
+        utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
         SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
-                    on_save_history=lambda: save_state(self.state))
+                    on_save_history=lambda: save_state(self.state),
+                    initial_utilization=utilization)
 
-    def _on_setup_complete(self, wallets, num_cores, gpu_threads):
+    def _on_setup_complete(self, wallets, num_cores, gpu_threads, utilization):
         update_key_history(self.state, wallets)
-        self._reset_state(wallets, num_cores, gpu_threads)
+        self._reset_state(wallets, num_cores, gpu_threads, utilization)
         self._start_tray()
 
-    def _on_setup_from_tray(self, wallets, num_cores, gpu_threads):
+    def _on_setup_from_tray(self, wallets, num_cores, gpu_threads, utilization):
         update_key_history(self.state, wallets)
-        self._reset_state(wallets, num_cores, gpu_threads)
+        self._reset_state(wallets, num_cores, gpu_threads, utilization)
         self._start_pool()
+        if self.tray:
+            self.tray.refresh_menu()
 
-    def _reset_state(self, wallets, num_cores, gpu_threads):
+    def _reset_state(self, wallets, num_cores, gpu_threads, utilization):
         self.state["wallets"] = wallets
         self.state["num_cores"] = num_cores
         self.state["num_gpu_threads"] = gpu_threads
+        self.state["utilization_pct"] = clamp_utilization(utilization)
         self.state["status"] = "idle"
         self.state["current_key"] = None
         self.state["start_key"] = None
@@ -132,8 +140,20 @@ class App:
             get_status=lambda: self.state.get("status", "idle"),
             on_settings=self._show_settings,
             on_manage_keys=self._manage_keys,
+            on_utilization=self._set_utilization,
+            get_utilization=lambda: self.state.get("utilization_pct", UTILIZATION_DEFAULT),
         )
         self.tray.start()
+
+    def _set_utilization(self, pct):
+        # Runs on the tray thread. The pools handle the change themselves: the Rust and CUDA
+        # workers pick it up within one throttle window or slice, with no restart.
+        pct = clamp_utilization(pct)
+        self.state["utilization_pct"] = pct
+        save_state(self.state)
+        pool = self.pool  # the Tk thread may clear self.pool at any moment
+        if pool:
+            pool.set_utilization(pct)
 
     def _toggle(self):
         if not self.state.get("wallets"):
@@ -284,6 +304,7 @@ class App:
             self.state.get("wallets", []),
             self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1)),
             self.state.get("num_gpu_threads", 0),
+            self.state.get("utilization_pct", UTILIZATION_DEFAULT),
         )
 
         if self.tray:

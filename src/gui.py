@@ -7,6 +7,13 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from src.bitcoin_utils import SECP256K1_ORDER, is_searchable_address, validate_bitcoin_address
+from src.throttle import (
+    UTILIZATION_DEFAULT,
+    UTILIZATION_MAX,
+    UTILIZATION_MIN,
+    UTILIZATION_STEP,
+    clamp_utilization,
+)
 
 try:
     import winsound
@@ -165,7 +172,7 @@ class SetupWindow:
 
     def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None,
                  initial_cores=None, gpu_available=False, initial_gpu_threads=0,
-                 key_history=None, on_save_history=None):
+                 key_history=None, on_save_history=None, initial_utilization=UTILIZATION_DEFAULT):
         self.root = root
         self.on_complete = on_complete
         self.on_cancel = on_cancel
@@ -175,7 +182,7 @@ class SetupWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
-        self.win.geometry("520x510")
+        self.win.geometry("520x600")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center(self.win)
@@ -219,6 +226,20 @@ class SetupWindow:
             self.gpu_var = tk.StringVar(value="Off")
             ttk.Label(gpu_frame, text="(no CUDA GPU detected)", font=("Segoe UI", 9),
                       foreground="gray").pack(side=tk.RIGHT)
+
+        util_frame = ttk.Frame(hw_frame)
+        util_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(util_frame, text="Utilization:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        self._util_label = ttk.Label(util_frame, text="", font=("Segoe UI", 10), width=5, anchor=tk.E)
+        self._util_label.pack(side=tk.RIGHT)
+        self.util_var = tk.DoubleVar(value=clamp_utilization(initial_utilization))
+        tk.Scale(util_frame, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self.util_var,
+                 command=self._on_util_change, highlightthickness=0).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
+        self._on_util_change()
+        ttk.Label(hw_frame, text="Lower values leave CPU and GPU time free for other programs.",
+                  font=("Segoe UI", 8), foreground="gray").pack(fill=tk.X, pady=(2, 0))
 
         entry_frame = ttk.Frame(frame)
         entry_frame.pack(fill=tk.X)
@@ -314,6 +335,12 @@ class SetupWindow:
         if sel:
             self.listbox.delete(sel[0])
 
+    def _utilization_value(self) -> int:
+        return clamp_utilization(self.util_var.get())
+
+    def _on_util_change(self, _value=None):
+        self._util_label.config(text=f"{self._utilization_value()}%")
+
     def _start(self):
         wallets = list(self.listbox.get(0, tk.END))
         if not wallets:
@@ -328,8 +355,9 @@ class SetupWindow:
         if num_cores == 0 and gpu_threads == 0:
             messagebox.showwarning("No Hardware", "Select at least one CPU core or enable GPU threads.", parent=self.win)
             return
+        utilization = self._utilization_value()
         self.win.destroy()
-        self.on_complete(wallets, num_cores, gpu_threads)
+        self.on_complete(wallets, num_cores, gpu_threads, utilization)
 
     def _on_close(self):
         self.win.destroy()
@@ -447,6 +475,7 @@ class StatsWindow:
         ]
         if gpu_threads:
             lines.append(f"GPU threads:         {gpu_threads:,}")
+        lines.append(f"Utilization:         {clamp_utilization(self.state.get('utilization_pct', 100))}%")
         lines += [
             f"Target wallets:      {len(wallets)}",
             f"Found keys:          {len(found)}",

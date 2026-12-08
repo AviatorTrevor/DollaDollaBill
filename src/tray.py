@@ -3,6 +3,8 @@ import threading
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
+from src.throttle import UTILIZATION_PRESETS
+
 
 def _create_icon_image(running=False):
     size = 64
@@ -26,7 +28,7 @@ def _create_icon_image(running=False):
 
 class TrayIcon:
     def __init__(self, on_toggle, on_stats, on_restart, on_quit, get_status,
-                 on_settings=None, on_manage_keys=None):
+                 on_settings=None, on_manage_keys=None, on_utilization=None, get_utilization=None):
         self.on_toggle = on_toggle
         self.on_stats = on_stats
         self.on_restart = on_restart
@@ -34,6 +36,8 @@ class TrayIcon:
         self.get_status = get_status
         self.on_settings = on_settings
         self.on_manage_keys = on_manage_keys
+        self.on_utilization = on_utilization
+        self.get_utilization = get_utilization
         self.icon = None
         self._thread = None
 
@@ -54,12 +58,37 @@ class TrayIcon:
             items.append(pystray.MenuItem("Manage Keys", self.on_manage_keys))
         if self.on_settings:
             items.append(pystray.MenuItem("Settings", self.on_settings))
+        if self.on_utilization and self.get_utilization:
+            items.append(pystray.MenuItem(
+                lambda _: f"Utilization: {self.get_utilization()}%", self._utilization_menu()))
         items += [
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Restart", self.on_restart),
             pystray.MenuItem("Quit", self.on_quit),
         ]
         return pystray.Menu(*items)
+
+    def _utilization_menu(self):
+        items = []
+        for pct in UTILIZATION_PRESETS:
+            items.append(pystray.MenuItem(
+                f"{pct}%",
+                self._utilization_action(pct),
+                checked=lambda _item, p=pct: self.get_utilization() == p,
+                radio=True,
+            ))
+        return pystray.Menu(*items)
+
+    def _utilization_action(self, pct):
+        # pystray passes no arguments to a zero-argument action, so the preset is captured here.
+        def action():
+            self.on_utilization(pct)
+        return action
+
+    def refresh_menu(self):
+        """Rebuild the menu so its check marks and labels show changes made outside the menu."""
+        if self.icon:
+            self.icon.update_menu()
 
     def _toggle_label(self):
         status = self.get_status()
