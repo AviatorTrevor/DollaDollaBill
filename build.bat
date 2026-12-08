@@ -49,13 +49,12 @@ set BUILD_DIRTY=False
 for /f %%i in ('git rev-parse HEAD 2^>nul') do set BUILD_COMMIT=%%i
 for /f %%i in ('git status --porcelain -uno 2^>nul') do set BUILD_DIRTY=True
 if "%BUILD_COMMIT%"=="" (
-    echo   WARNING: git commit not found - the update check will be disabled in this build.
-    > src\_build_info.py echo BUILD_COMMIT = None
-) else (
-    > src\_build_info.py echo BUILD_COMMIT = "%BUILD_COMMIT%"
-    echo   Commit: %BUILD_COMMIT%   Uncommitted changes: %BUILD_DIRTY%
+    set "MSG=Could not read the git commit for this folder."
+    goto :fail
 )
+> src\_build_info.py echo BUILD_COMMIT = "%BUILD_COMMIT%"
 >> src\_build_info.py echo BUILD_DIRTY = %BUILD_DIRTY%
+echo   Commit: %BUILD_COMMIT%   Uncommitted changes: %BUILD_DIRTY%
 
 echo.
 echo [2/7] Installing Python dependencies...
@@ -68,19 +67,14 @@ if errorlevel 1 (
 rem ---------------------------------------------------------------- Rust core
 echo.
 echo [3/7] Building Rust core...
-where cargo >nul 2>nul
+pushd core
+cargo build --release
 if errorlevel 1 (
-    echo   cargo not found - skipping. Using the existing core DLL if there is one.
-) else (
-    pushd core
-    cargo build --release
-    if errorlevel 1 (
-        popd
-        set "MSG=Rust core build failed."
-        goto :fail
-    )
     popd
+    set "MSG=Rust core build failed. See the errors above."
+    goto :fail
 )
+popd
 
 rem ---------------------------------------------------------------- GPU DLL
 echo.
@@ -95,28 +89,22 @@ echo   CUDA source changed - rebuilding the GPU DLL...
 call gpu\build.bat
 set "GPU_RESULT=%errorlevel%"
 cd /d "%~dp0"
-if "%GPU_RESULT%"=="0" goto :gpu_done
-if "%GPU_RESULT%"=="2" (
-    echo   WARNING: CUDA toolchain unavailable - continuing with the existing GPU DLL, if any.
-    goto :gpu_done
+if not "%GPU_RESULT%"=="0" (
+    set "MSG=GPU DLL build failed. See the errors above."
+    goto :fail
 )
-set "MSG=GPU DLL build failed. See the errors above."
-goto :fail
 :gpu_done
 
-set "EXTRA_BINARIES="
-if exist "core\target\release\dolladollabill_core.dll" (
-    set EXTRA_BINARIES=--add-binary "core\target\release\dolladollabill_core.dll;."
-    echo   Rust core: bundled
-) else (
-    echo   WARNING: no Rust core DLL - the app will use the slower pure-Python engine.
+if not exist "core\target\release\dolladollabill_core.dll" (
+    set "MSG=The Rust core DLL is missing after the build."
+    goto :fail
 )
-if exist "gpu\dolladollabill_gpu.dll" (
-    call set EXTRA_BINARIES=%%EXTRA_BINARIES%% --add-binary "gpu\dolladollabill_gpu.dll;."
-    echo   GPU DLL:   bundled
-) else (
-    echo   WARNING: no GPU DLL - GPU acceleration will be unavailable. Install the CUDA Toolkit and run this again.
+if not exist "gpu\dolladollabill_gpu.dll" (
+    set "MSG=The GPU DLL is missing after the build."
+    goto :fail
 )
+set EXTRA_BINARIES=--add-binary "core\target\release\dolladollabill_core.dll;." --add-binary "gpu\dolladollabill_gpu.dll;."
+echo   Rust core and GPU DLLs will be bundled.
 
 rem ---------------------------------------------------------------- PyInstaller
 echo.
