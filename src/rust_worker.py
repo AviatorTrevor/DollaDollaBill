@@ -88,9 +88,10 @@ def _targets_to_array(target_set: set[bytes]):
 
 
 class RustWorkerPool:
-    def __init__(self, state: dict, on_found, num_cores: int | None = None):
+    def __init__(self, state: dict, on_found, num_cores: int | None = None, auto_save: bool = True):
         self.state = state
         self.on_found = on_found
+        self.auto_save = auto_save
         self.num_cores = num_cores or state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         self._handle = None
         self._monitor_thread = None
@@ -134,7 +135,8 @@ class RustWorkerPool:
         self._handle = _lib.pool_create(ctypes.byref(config))
         self._alive = True
         self.state["status"] = "running"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
         self._monitor_thread = threading.Thread(target=self._monitor, daemon=True)
         self._monitor_thread.start()
@@ -155,7 +157,8 @@ class RustWorkerPool:
                 start_int = int(self.state.get("start_key", "0x1"), 16)
                 self.state["current_key"] = hex(start_int + stats.total_guesses)
 
-            save_state(self.state)
+            if self.auto_save:
+                save_state(self.state)
             time.sleep(SAVE_INTERVAL_SEC)
 
     def _handle_found(self, key_bytes: bytes, h160: bytes):
@@ -165,20 +168,23 @@ class RustWorkerPool:
         self.state.setdefault("found_keys", {})[address] = pk_hex
         all_addrs = private_key_to_addresses(key_int)
         save_found_key(address, pk_hex, all_addrs)
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
         self.on_found(address, pk_hex)
 
     def pause(self):
         if self._handle:
             _lib.pool_pause(self._handle)
         self.state["status"] = "paused"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     def resume(self):
         if self._handle:
             _lib.pool_resume(self._handle)
         self.state["status"] = "running"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     def stop(self):
         self._alive = False
@@ -186,7 +192,8 @@ class RustWorkerPool:
             _lib.pool_stop(self._handle)
             _lib.pool_destroy(self._handle)
             self._handle = None
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     @property
     def is_running(self):

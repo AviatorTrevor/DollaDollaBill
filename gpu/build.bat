@@ -12,10 +12,9 @@ if errorlevel 1 (
 )
 
 echo Building dolladollabill_gpu.dll ...
-rem sm_89 cubin for Ada Lovelace (RTX 40xx), compute_89 PTX for JIT on newer GPUs (Blackwell RTX 50xx)
+rem sm_120 = Blackwell / RTX 5070 Ti (compute 12.0)
 nvcc -shared -O3 ^
-    -gencode arch=compute_89,code=sm_89 ^
-    -gencode arch=compute_89,code=compute_89 ^
+    -arch=sm_120 ^
     --compiler-options "/O2 /MD" ^
     -o dolladollabill_gpu.dll ^
     kernel.cu

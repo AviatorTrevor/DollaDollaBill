@@ -27,7 +27,10 @@ def _get_mouse_pos():
 
 
 class SetupWindow:
-    def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None, initial_cores=None):
+    GPU_THREAD_OPTIONS = [("Off", 0), ("8K", 8192), ("16K", 16384), ("32K", 32768), ("65K", 65536)]
+
+    def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None,
+                 initial_cores=None, gpu_available=False, initial_gpu_threads=0):
         self.root = root
         self.on_complete = on_complete
         self.on_cancel = on_cancel
@@ -35,7 +38,7 @@ class SetupWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
-        self.win.geometry("520x420")
+        self.win.geometry("520x480")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center(self.win)
@@ -46,15 +49,37 @@ class SetupWindow:
         ttk.Label(frame, text="DollaDollaBill", font=("Segoe UI", 18, "bold")).pack()
         ttk.Label(frame, text="Enter your Bitcoin wallet addresses below.", font=("Segoe UI", 10)).pack(pady=(4, 12))
 
-        cores_frame = ttk.Frame(frame)
-        cores_frame.pack(fill=tk.X, pady=(0, 8))
+        hw_frame = ttk.LabelFrame(frame, text="Hardware", padding=8)
+        hw_frame.pack(fill=tk.X, pady=(0, 8))
+
+        cores_frame = ttk.Frame(hw_frame)
+        cores_frame.pack(fill=tk.X, pady=(0, 4))
         max_cores = os.cpu_count() or 1
-        ttk.Label(cores_frame, text="CPU cores to use:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        ttk.Label(cores_frame, text="CPU cores:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
         ttk.Label(cores_frame, text=f"(max: {max_cores})", font=("Segoe UI", 9), foreground="gray").pack(side=tk.RIGHT)
         default_cores = self._initial_cores if self._initial_cores else max(1, max_cores - 1)
         self.cores_var = tk.IntVar(value=default_cores)
-        cores_spin = ttk.Spinbox(cores_frame, from_=1, to=max_cores, textvariable=self.cores_var, width=4, font=("Segoe UI", 10))
+        cores_spin = ttk.Spinbox(cores_frame, from_=0, to=max_cores, textvariable=self.cores_var, width=4, font=("Segoe UI", 10))
         cores_spin.pack(side=tk.RIGHT, padx=(0, 6))
+
+        gpu_frame = ttk.Frame(hw_frame)
+        gpu_frame.pack(fill=tk.X)
+        ttk.Label(gpu_frame, text="GPU threads:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        if gpu_available:
+            default_label = "32K"
+            for label, val in self.GPU_THREAD_OPTIONS:
+                if val == initial_gpu_threads:
+                    default_label = label
+                    break
+            self.gpu_var = tk.StringVar(value=default_label)
+            gpu_combo = ttk.Combobox(gpu_frame, textvariable=self.gpu_var, width=6,
+                                     values=[label for label, _ in self.GPU_THREAD_OPTIONS],
+                                     state="readonly", font=("Segoe UI", 10))
+            gpu_combo.pack(side=tk.RIGHT, padx=(0, 6))
+        else:
+            self.gpu_var = tk.StringVar(value="Off")
+            ttk.Label(gpu_frame, text="(no CUDA GPU detected)", font=("Segoe UI", 9),
+                      foreground="gray").pack(side=tk.RIGHT)
 
         entry_frame = ttk.Frame(frame)
         entry_frame.pack(fill=tk.X)
@@ -109,8 +134,16 @@ class SetupWindow:
             messagebox.showwarning("No Wallets", "Please add at least one wallet address.", parent=self.win)
             return
         num_cores = self.cores_var.get()
+        gpu_threads = 0
+        for label, val in self.GPU_THREAD_OPTIONS:
+            if label == self.gpu_var.get():
+                gpu_threads = val
+                break
+        if num_cores == 0 and gpu_threads == 0:
+            messagebox.showwarning("No Hardware", "Select at least one CPU core or enable GPU threads.", parent=self.win)
+            return
         self.win.destroy()
-        self.on_complete(wallets, num_cores)
+        self.on_complete(wallets, num_cores, gpu_threads)
 
     def _on_close(self):
         self.win.destroy()
@@ -121,10 +154,11 @@ class SetupWindow:
 
 
 class StatsWindow:
-    def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False):
+    def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False, pool_names: list[str] | None = None):
         self.root = root
         self.state = state
         self.use_rust = use_rust
+        self.pool_names = pool_names or []
         self._closed = False
 
         self.win = tk.Toplevel(root)
@@ -181,12 +215,23 @@ class StatsWindow:
             coverage_sci = ""
 
         num_cores = self.state.get("num_cores", "?")
-        backend = "Rust (libsecp256k1)" if self.use_rust else "Python (ecdsa)"
+        gpu_threads = self.state.get("num_gpu_threads", 0)
+        active_pools = self.pool_names or (["CPU"] if not gpu_threads else [])
+        if active_pools:
+            backend = " + ".join(active_pools)
+        elif self.use_rust:
+            backend = "Rust (libsecp256k1)"
+        else:
+            backend = "Python (ecdsa)"
 
         lines = [
             f"Status:              {status.upper()}",
             f"Backend:             {backend}",
             f"CPU cores:           {num_cores}",
+        ]
+        if gpu_threads:
+            lines.append(f"GPU threads:         {gpu_threads:,}")
+        lines += [
             f"Target wallets:      {len(wallets)}",
             f"Found keys:          {len(found)}",
             "",
@@ -199,10 +244,24 @@ class StatsWindow:
             f"                     {coverage_sci}",
             f"Keyspace size:       ~2^256 ({SECP256K1_ORDER:.4e})",
             "",
-            f"Current key:         {current}",
-            f"Run start key:       {start}",
-            f"Previous runs:       {len(ranges)}",
         ]
+
+        cpu_guesses = self.state.get("cpu_total_guesses", 0)
+        gpu_guesses = self.state.get("gpu_total_guesses", 0)
+        if cpu_guesses or gpu_guesses:
+            if cpu_guesses:
+                cpu_key = self.state.get("cpu_current_key", "N/A")
+                lines.append(f"CPU guesses:         {cpu_guesses:,}")
+                lines.append(f"CPU current key:     {cpu_key}")
+            if gpu_guesses:
+                gpu_key = self.state.get("gpu_current_key", "N/A")
+                lines.append(f"GPU guesses:         {gpu_guesses:,}")
+                lines.append(f"GPU current key:     {gpu_key}")
+        else:
+            lines.append(f"Current key:         {current}")
+            lines.append(f"Run start key:       {start}")
+
+        lines.append(f"Previous runs:       {len(ranges)}")
 
         total_prev = sum(r.get("guesses", 0) for r in ranges)
         if total_prev:

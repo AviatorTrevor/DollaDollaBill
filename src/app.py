@@ -10,20 +10,16 @@ USE_CUDA = False
 USE_RUST = False
 
 try:
-    from src.cuda_worker import CudaWorkerPool, is_available as cuda_available
+    from src.cuda_worker import is_available as cuda_available
     USE_CUDA = cuda_available()
 except ImportError:
     pass
 
-if not USE_CUDA:
-    try:
-        from src.rust_worker import RustWorkerPool, is_available as rust_available
-        USE_RUST = rust_available()
-    except ImportError:
-        pass
-
-if not USE_CUDA and not USE_RUST:
-    from src.worker import WorkerPool as PythonWorkerPool
+try:
+    from src.rust_worker import is_available as rust_available
+    USE_RUST = rust_available()
+except ImportError:
+    pass
 
 
 class App:
@@ -39,6 +35,8 @@ class App:
 
         if "num_cores" not in self.state:
             self.state["num_cores"] = max(1, (os.cpu_count() or 2) - 1)
+        if "num_gpu_threads" not in self.state:
+            self.state["num_gpu_threads"] = 32768 if USE_CUDA else 0
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -46,13 +44,14 @@ class App:
     def run(self):
         has_wallets = bool(self.state.get("wallets"))
 
+        backends = []
+        if USE_RUST:
+            backends.append("CPU (Rust)")
         if USE_CUDA:
-            backend = "CUDA GPU (RTX)"
-        elif USE_RUST:
-            backend = "Rust (libsecp256k1)"
-        else:
-            backend = "Python (ecdsa)"
-        print(f"DollaDollaBill - Backend: {backend}")
+            backends.append("GPU (CUDA)")
+        if not backends:
+            backends.append("CPU (Python)")
+        print(f"DollaDollaBill - Available: {' + '.join(backends)}")
 
         if self.background or has_wallets:
             self._start_tray()
@@ -64,36 +63,40 @@ class App:
     def _show_setup(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
-        SetupWindow(self.root, existing, self._on_setup_complete, initial_cores=num_cores)
+        gpu_threads = self.state.get("num_gpu_threads", 0)
+        SetupWindow(self.root, existing, self._on_setup_complete,
+                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads)
 
     def _show_setup_from_tray(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
-        SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None, initial_cores=num_cores)
+        gpu_threads = self.state.get("num_gpu_threads", 0)
+        SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None,
+                    initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads)
 
-    def _on_setup_complete(self, wallets, num_cores):
-        self.state["wallets"] = wallets
-        self.state["num_cores"] = num_cores
-        self.state["status"] = "idle"
-        self.state["current_key"] = None
-        self.state["start_key"] = None
-        self.state["total_guesses"] = 0
-        self.state["total_guess_time_ns"] = 0
-        self.state["total_check_time_ns"] = 0
-        save_state(self.state)
+    def _on_setup_complete(self, wallets, num_cores, gpu_threads):
+        self._reset_state(wallets, num_cores, gpu_threads)
         self._start_tray()
 
-    def _on_setup_from_tray(self, wallets, num_cores):
+    def _on_setup_from_tray(self, wallets, num_cores, gpu_threads):
+        self._reset_state(wallets, num_cores, gpu_threads)
+        self._start_pool()
+
+    def _reset_state(self, wallets, num_cores, gpu_threads):
         self.state["wallets"] = wallets
         self.state["num_cores"] = num_cores
+        self.state["num_gpu_threads"] = gpu_threads
         self.state["status"] = "idle"
         self.state["current_key"] = None
         self.state["start_key"] = None
+        self.state["cpu_current_key"] = None
+        self.state["cpu_start_key"] = None
+        self.state["gpu_current_key"] = None
+        self.state["gpu_start_key"] = None
         self.state["total_guesses"] = 0
         self.state["total_guess_time_ns"] = 0
         self.state["total_check_time_ns"] = 0
         save_state(self.state)
-        self._start_pool()
 
     def _start_tray(self):
         self.tray = TrayIcon(
@@ -118,10 +121,17 @@ class App:
 
     def _create_pool(self):
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
-        if USE_CUDA:
-            return CudaWorkerPool(self.state, self._on_key_found)
-        if USE_RUST:
-            return RustWorkerPool(self.state, self._on_key_found, num_cores=num_cores)
+        gpu_threads = self.state.get("num_gpu_threads", 0)
+
+        use_combined = (USE_RUST or USE_CUDA) and (num_cores > 0 or gpu_threads > 0)
+        if use_combined:
+            from src.combined_pool import CombinedPool
+            cpu = num_cores if USE_RUST else 0
+            gpu = gpu_threads if USE_CUDA else 0
+            return CombinedPool(self.state, self._on_key_found,
+                                num_cpu_cores=cpu, num_gpu_threads=gpu)
+
+        from src.worker import WorkerPool as PythonWorkerPool
         return PythonWorkerPool(self.state, self._on_key_found)
 
     def _start_pool(self):
@@ -145,7 +155,8 @@ class App:
         self.root.after(0, lambda: AlertWindow(self.root, address, private_key))
 
     def _show_stats(self):
-        self.root.after(0, lambda: StatsWindow(self.root, self.state, use_rust=USE_RUST))
+        pool_names = getattr(self.pool, "pool_names", []) if self.pool else []
+        self.root.after(0, lambda: StatsWindow(self.root, self.state, pool_names=pool_names))
 
     def _restart(self):
         self.root.after(0, self._do_restart)
@@ -163,22 +174,17 @@ class App:
             self.pool.stop()
             self.pool = None
 
-        if self.state.get("start_key") and self.state.get("current_key"):
+        total_guesses = self.state.get("total_guesses", 0)
+        if total_guesses > 0:
             self.state.setdefault("checked_ranges", []).append(
-                {
-                    "start": self.state["start_key"],
-                    "end": self.state["current_key"],
-                    "guesses": self.state["total_guesses"],
-                }
+                {"guesses": total_guesses}
             )
 
-        self.state["status"] = "idle"
-        self.state["current_key"] = None
-        self.state["start_key"] = None
-        self.state["total_guesses"] = 0
-        self.state["total_guess_time_ns"] = 0
-        self.state["total_check_time_ns"] = 0
-        save_state(self.state)
+        self._reset_state(
+            self.state.get("wallets", []),
+            self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1)),
+            self.state.get("num_gpu_threads", 0),
+        )
 
         if self.tray:
             self.tray.stop()

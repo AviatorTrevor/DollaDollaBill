@@ -102,13 +102,14 @@ def _compute_step_point(grid_stride: int) -> bytes:
 
 
 class CudaWorkerPool:
-    def __init__(self, state: dict, on_found, num_cores: int | None = None):
+    def __init__(self, state: dict, on_found, num_gpu_threads: int | None = None, auto_save: bool = True):
         self.state = state
         self.on_found = on_found
+        self.auto_save = auto_save
         self._handle = None
         self._monitor_thread = None
         self._alive = False
-        self._grid_stride = NUM_GPU_THREADS
+        self._grid_stride = num_gpu_threads or NUM_GPU_THREADS
         self._start_key_int = 0
 
         self._prev_guesses = state.get("total_guesses", 0)
@@ -155,7 +156,8 @@ class CudaWorkerPool:
         _lib.gpu_pool_launch(self._handle)
         self._alive = True
         self.state["status"] = "running"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
         self._monitor_thread = threading.Thread(target=self._monitor, daemon=True)
         self._monitor_thread.start()
@@ -183,7 +185,8 @@ class CudaWorkerPool:
                 start_int = int(self.state.get("start_key", "0x1"), 16)
                 self.state["current_key"] = hex(start_int + self.state["total_guesses"])
 
-            save_state(self.state)
+            if self.auto_save:
+                save_state(self.state)
             time.sleep(SAVE_INTERVAL_SEC)
 
     def _handle_found(self, key_bytes: bytes, h160: bytes):
@@ -193,20 +196,23 @@ class CudaWorkerPool:
         self.state.setdefault("found_keys", {})[address] = pk_hex
         all_addrs = private_key_to_addresses(key_int)
         save_found_key(address, pk_hex, all_addrs)
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
         self.on_found(address, pk_hex)
 
     def pause(self):
         if self._handle:
             _lib.gpu_pool_pause(self._handle)
         self.state["status"] = "paused"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     def resume(self):
         if self._handle:
             _lib.gpu_pool_resume(self._handle)
         self.state["status"] = "running"
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     def stop(self):
         self._alive = False
@@ -214,7 +220,8 @@ class CudaWorkerPool:
             _lib.gpu_pool_stop(self._handle)
             _lib.gpu_pool_destroy(self._handle)
             self._handle = None
-        save_state(self.state)
+        if self.auto_save:
+            save_state(self.state)
 
     @property
     def is_running(self):

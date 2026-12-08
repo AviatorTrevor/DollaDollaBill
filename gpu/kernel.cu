@@ -191,6 +191,11 @@ __declspec(dllexport) void gpu_pool_set_targets(GpuPool *pool,
     }
 }
 
+__declspec(dllexport) const char* gpu_pool_get_error() {
+    cudaError_t err = cudaGetLastError();
+    return cudaGetErrorString(err);
+}
+
 __declspec(dllexport) void gpu_pool_launch(GpuPool *pool) {
     if (!pool || pool->launched) return;
 
@@ -198,6 +203,7 @@ __declspec(dllexport) void gpu_pool_launch(GpuPool *pool) {
     uint32_t blocks = (pool->num_threads + threads_per_block - 1) / threads_per_block;
     uint32_t keys_per_batch = 4;
 
+    cudaGetLastError();
     search_kernel<<<blocks, threads_per_block, 0, pool->stream>>>(
         pool->d_ctrl, pool->d_starts, pool->d_step,
         pool->d_targets, pool->num_targets,
