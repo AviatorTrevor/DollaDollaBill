@@ -5,28 +5,40 @@ rem  Double-click this file. It does everything, in order:
 rem    records the git version, installs Python dependencies, builds the Rust
 rem    core, rebuilds the GPU DLL if the CUDA source changed, builds the app,
 rem    installs Inno Setup if needed, compiles the installer and launches it.
-rem  Nothing needs to be run before this.
+rem  Nothing needs to be run before this. If a required tool (Python, Rust,
+rem  Visual Studio C++, ...) is missing, a dialog says what to install.
 rem
-rem  Optional: build.bat --no-launch   (build the installer but don't run it)
+rem  Options:
+rem    --no-launch    build the installer but don't run it
+rem    --no-dialogs   report problems in the console only (no pop-ups)
 rem ==========================================================================
 setlocal
 cd /d "%~dp0"
 title DollaDollaBill - Build Installer
 
 set "LAUNCH=1"
-if /i "%~1"=="--no-launch" set "LAUNCH=0"
+set "DIALOGS=1"
+for %%a in (%*) do (
+    if /i "%%~a"=="--no-launch" set "LAUNCH=0"
+    if /i "%%~a"=="--no-dialogs" set "DIALOGS=0"
+)
 
 echo ============================================
 echo   DollaDollaBill - Build Installer
 echo ============================================
 echo.
 
-rem ---------------------------------------------------------------- Python
-where python >nul 2>nul
+rem ---------------------------------------------------------------- Prerequisites
+echo [0/7] Checking prerequisites...
+set "PREFLIGHT_ARGS="
+if "%DIALOGS%"=="0" set "PREFLIGHT_ARGS=-NoDialogs"
+powershell -NoProfile -ExecutionPolicy Bypass -File "installer\check_prereqs.ps1" %PREFLIGHT_ARGS%
 if errorlevel 1 (
-    set "MSG=Python was not found. Install it from https://www.python.org/downloads/ and tick 'Add to PATH'."
+    set "MSG=Missing prerequisites - see the list above."
+    set "SKIP_FAIL_DIALOG=1"
     goto :fail
 )
+echo.
 
 rem ---------------------------------------------------------------- Version
 rem Recorded first, so files this script regenerates (e.g. the GPU DLL)
@@ -84,8 +96,8 @@ call gpu\build.bat
 set "GPU_RESULT=%errorlevel%"
 cd /d "%~dp0"
 if "%GPU_RESULT%"=="0" goto :gpu_done
-if "%GPU_RESULT%"=="2" if exist "gpu\dolladollabill_gpu.dll" (
-    echo   WARNING: CUDA toolchain unavailable - using the existing prebuilt GPU DLL.
+if "%GPU_RESULT%"=="2" (
+    echo   WARNING: CUDA toolchain unavailable - continuing with the existing GPU DLL, if any.
     goto :gpu_done
 )
 set "MSG=GPU DLL build failed. See the errors above."
@@ -171,5 +183,6 @@ echo ============================================
 echo   BUILD FAILED
 echo   %MSG%
 echo ============================================
+if "%DIALOGS%"=="1" if not "%SKIP_FAIL_DIALOG%"=="1" powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; $n = [Environment]::NewLine; [void][System.Windows.Forms.MessageBox]::Show($o, $env:MSG + $n + $n + 'The build window has the full details.', 'DollaDollaBill - Build failed', 'OK', 'Error')"
 pause
 exit /b 1
