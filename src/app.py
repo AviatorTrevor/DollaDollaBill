@@ -2,9 +2,11 @@ import os
 import tkinter as tk
 from tkinter import messagebox
 
-from src.gui import AlertWindow, ManageKeysWindow, SettingsWindow, SetupWindow, StatsWindow
+from src.gui import (AlertWindow, ManageKeysWindow, SettingsWindow, SetupWindow, StatsWindow,
+                     UpdateAvailableWindow)
 from src.state import load_state, save_state, update_key_history
 from src.tray import TrayIcon
+from src.version import GITHUB_URL, check_for_update, format_update_message
 
 USE_CUDA = False
 USE_RUST = False
@@ -50,6 +52,16 @@ class App:
             self.root.mainloop()
             return
 
+        update = check_for_update()
+        if update:
+            UpdateAvailableWindow(self.root, format_update_message(update), GITHUB_URL,
+                                  on_continue=self._launch, on_quit=self.root.quit)
+        else:
+            self._launch()
+
+        self.root.mainloop()
+
+    def _launch(self):
         has_wallets = bool(self.state.get("wallets"))
 
         backends = []
@@ -65,8 +77,6 @@ class App:
             self._start_tray()
         else:
             self._show_setup()
-
-        self.root.mainloop()
 
     def _show_setup(self):
         existing = self.state.get("wallets", [])

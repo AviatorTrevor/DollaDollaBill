@@ -812,6 +812,57 @@ class AlertWindow:
             self.on_dismiss()
 
 
+class UpdateAvailableWindow:
+    """Shown at startup when the running build doesn't match GitHub's latest."""
+
+    def __init__(self, root: tk.Tk, message: str, github_url: str, on_continue, on_quit):
+        self.on_continue = on_continue
+        self.on_quit = on_quit
+        self.github_url = github_url
+
+        self.win = tk.Toplevel(root)
+        self.win.title("DollaDollaBill - Update Available")
+        self.win.resizable(False, False)
+        self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", self._quit)
+
+        frame = ttk.Frame(self.win, padding=20)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Not Running the Latest Version",
+                  font=("Segoe UI", 14, "bold"), foreground="#b36b00").pack(anchor=tk.W, pady=(0, 10))
+        ttk.Label(frame, text=message, font=("Consolas", 9), justify=tk.LEFT,
+                  wraplength=460).pack(anchor=tk.W, pady=(0, 10))
+        ttk.Label(frame, text="Pull the latest code, rebuild, and reinstall to update.",
+                  font=("Segoe UI", 10)).pack(anchor=tk.W, pady=(0, 16))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Quit", command=self._quit).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="Continue Anyway", command=self._continue).pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Button(buttons, text="Open GitHub", command=self._open_github).pack(side=tk.LEFT)
+
+        self.win.update_idletasks()
+        w, h = self.win.winfo_width(), self.win.winfo_height()
+        x = (self.win.winfo_screenwidth() - w) // 2
+        y = (self.win.winfo_screenheight() - h) // 2
+        self.win.geometry(f"+{x}+{y}")
+        self.win.focus_force()
+        self.win.grab_set()
+
+    def _open_github(self):
+        import webbrowser
+        webbrowser.open(self.github_url)
+
+    def _continue(self):
+        self.win.destroy()
+        self.on_continue()
+
+    def _quit(self):
+        self.win.destroy()
+        self.on_quit()
+
+
 class _AlertSound(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
