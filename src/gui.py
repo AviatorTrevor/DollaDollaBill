@@ -6,7 +6,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from src.bitcoin_utils import SECP256K1_ORDER, validate_bitcoin_address
+from src.bitcoin_utils import SECP256K1_ORDER, is_searchable_address, validate_bitcoin_address
 
 try:
     import winsound
@@ -268,6 +268,9 @@ class SetupWindow:
             return
         if not validate_bitcoin_address(addr):
             messagebox.showwarning("Invalid Address", f"'{addr}' does not look like a valid Bitcoin address.\n\nExpected formats:\n  1... (P2PKH)\n  3... (P2SH)\n  bc1q... (Bech32)", parent=self.win)
+            return
+        if not is_searchable_address(addr):
+            messagebox.showwarning("Unsupported Address", f"'{addr}' is a valid address but cannot be searched by this tool.\n\nTaproot (bc1p...) and other bech32m addresses do not use a key hash that can be brute-forced.", parent=self.win)
             return
         existing = list(self.listbox.get(0, tk.END))
         if addr in existing:
@@ -729,6 +732,13 @@ class ManageKeysWindow:
                                    "Expected formats:\n  1... (P2PKH)\n  3... (P2SH)\n  bc1q... (Bech32)",
                                    parent=self.win)
             return
+        if not is_searchable_address(addr):
+            messagebox.showwarning("Unsupported Address",
+                                   f"'{addr}' is a valid address but cannot be searched by this tool.\n\n"
+                                   "Taproot (bc1p...) and other bech32m addresses do not use a key "
+                                   "hash that can be brute-forced.",
+                                   parent=self.win)
+            return
         existing = list(self.listbox.get(0, tk.END))
         if addr in existing:
             messagebox.showinfo("Duplicate", "This address is already in the list.", parent=self.win)
@@ -756,8 +766,9 @@ class ManageKeysWindow:
 
 
 class AlertWindow:
-    def __init__(self, root: tk.Tk, address: str, private_key_hex: str):
+    def __init__(self, root: tk.Tk, address: str, private_key_hex: str, on_dismiss=None):
         self.root = root
+        self.on_dismiss = on_dismiss
         self._sound_thread = None
 
         self.win = tk.Toplevel(root)
@@ -797,6 +808,8 @@ class AlertWindow:
         if self._sound_thread:
             self._sound_thread.request_stop()
         self.win.destroy()
+        if self.on_dismiss:
+            self.on_dismiss()
 
 
 class _AlertSound(threading.Thread):

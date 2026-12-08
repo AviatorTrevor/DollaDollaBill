@@ -128,6 +128,9 @@ class WorkerPool:
         self._prev_guesses = state.get("total_guesses", 0)
         self._prev_guess_ns = state.get("total_guess_time_ns", 0)
         self._prev_check_ns = state.get("total_check_time_ns", 0)
+        self._prev_runtime_sec = state.get("total_runtime_sec", 0.0)
+        self._run_start_time = None
+        self._session_paused_at = None
 
         self.shared_count = multiprocessing.Value("Q", 0)
         self.shared_guess_ns = multiprocessing.Value("Q", 0)
@@ -159,6 +162,8 @@ class WorkerPool:
         self.state["status"] = "running"
         save_state(self.state)
         self._alive = True
+        self._run_start_time = time.monotonic()
+        self._session_paused_at = None
 
         for i in range(self.num_workers):
             p = multiprocessing.Process(
@@ -199,10 +204,18 @@ class WorkerPool:
         self._sync_state()
         save_state(self.state)
 
+    def _elapsed_running_sec(self) -> float:
+        if self._run_start_time is None:
+            return 0.0
+        if self._session_paused_at is not None:
+            return self._session_paused_at - self._run_start_time
+        return time.monotonic() - self._run_start_time
+
     def _sync_state(self):
         self.state["total_guesses"] = self._prev_guesses + self.shared_count.value
         self.state["total_guess_time_ns"] = self._prev_guess_ns + self.shared_guess_ns.value
         self.state["total_check_time_ns"] = self._prev_check_ns + self.shared_check_ns.value
+        self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
         start_int = int(self.state.get("start_key", "0x1"), 16)
         self.state["current_key"] = hex(start_int + self.shared_count.value)
 
@@ -218,11 +231,16 @@ class WorkerPool:
 
     def pause(self):
         self.pause_event.clear()
+        if self._run_start_time is not None and self._session_paused_at is None:
+            self._session_paused_at = time.monotonic()
         self._sync_state()
         self.state["status"] = "paused"
         save_state(self.state)
 
     def resume(self):
+        if self._session_paused_at is not None:
+            self._run_start_time += time.monotonic() - self._session_paused_at
+            self._session_paused_at = None
         self.pause_event.set()
         self.state["status"] = "running"
         save_state(self.state)

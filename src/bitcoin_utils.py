@@ -164,6 +164,13 @@ def validate_bitcoin_address(address: str) -> bool:
     return False
 
 
+def is_searchable_address(address: str) -> bool:
+    """True only for address types this tool can actually brute-force (i.e. those
+    that resolve to a hash160 of a secp256k1 key hash). Taproot (bc1p) and other
+    bech32m outputs are valid addresses but cannot be found by a hash160 search."""
+    return decode_address_hash160(address) is not None
+
+
 def decode_address_hash160(address: str) -> bytes | None:
     addr_type = classify_address(address)
     if addr_type in ("p2pkh", "p2sh"):

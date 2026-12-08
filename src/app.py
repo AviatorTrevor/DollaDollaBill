@@ -46,7 +46,7 @@ class App:
         if found_keys:
             address = next(iter(found_keys))
             private_key = found_keys[address]
-            AlertWindow(self.root, address, private_key)
+            AlertWindow(self.root, address, private_key, on_dismiss=self._quit)
             self.root.mainloop()
             return
 
@@ -180,7 +180,7 @@ class App:
         if self.tray:
             self.tray.stop()
             self.tray = None
-        AlertWindow(self.root, address, private_key)
+        AlertWindow(self.root, address, private_key, on_dismiss=self._quit)
 
     def _show_settings(self):
         self.root.after(0, self._do_show_settings)
