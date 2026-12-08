@@ -1,9 +1,11 @@
 @echo off
 rem ==========================================================================
 rem  DollaDollaBill - one-click build.
-rem  Double-click this file. It installs dependencies, builds the Rust core,
-rem  builds the app, installs Inno Setup if needed, compiles the installer and
-rem  then launches it.
+rem  Double-click this file. It does everything, in order:
+rem    records the git version, installs Python dependencies, builds the Rust
+rem    core, rebuilds the GPU DLL if the CUDA source changed, builds the app,
+rem    installs Inno Setup if needed, compiles the installer and launches it.
+rem  Nothing needs to be run before this.
 rem
 rem  Optional: build.bat --no-launch   (build the installer but don't run it)
 rem ==========================================================================
@@ -26,7 +28,25 @@ if errorlevel 1 (
     goto :fail
 )
 
-echo [1/6] Installing Python dependencies...
+rem ---------------------------------------------------------------- Version
+rem Recorded first, so files this script regenerates (e.g. the GPU DLL)
+rem don't make the build look like it has uncommitted changes.
+echo [1/7] Recording build version...
+set BUILD_COMMIT=
+set BUILD_DIRTY=False
+for /f %%i in ('git rev-parse HEAD 2^>nul') do set BUILD_COMMIT=%%i
+for /f %%i in ('git status --porcelain -uno 2^>nul') do set BUILD_DIRTY=True
+if "%BUILD_COMMIT%"=="" (
+    echo   WARNING: git commit not found - the update check will be disabled in this build.
+    > src\_build_info.py echo BUILD_COMMIT = None
+) else (
+    > src\_build_info.py echo BUILD_COMMIT = "%BUILD_COMMIT%"
+    echo   Commit: %BUILD_COMMIT%   Uncommitted changes: %BUILD_DIRTY%
+)
+>> src\_build_info.py echo BUILD_DIRTY = %BUILD_DIRTY%
+
+echo.
+echo [2/7] Installing Python dependencies...
 python -m pip install --disable-pip-version-check -q -r requirements.txt
 if errorlevel 1 (
     set "MSG=Failed to install Python dependencies."
@@ -35,7 +55,7 @@ if errorlevel 1 (
 
 rem ---------------------------------------------------------------- Rust core
 echo.
-echo [2/6] Building Rust core...
+echo [3/7] Building Rust core...
 where cargo >nul 2>nul
 if errorlevel 1 (
     echo   cargo not found - skipping. Using the existing core DLL if there is one.
@@ -50,6 +70,28 @@ if errorlevel 1 (
     popd
 )
 
+rem ---------------------------------------------------------------- GPU DLL
+echo.
+echo [4/7] Checking GPU DLL...
+rem Rebuild only when kernel.cu or a .cuh header is newer than the DLL (or the DLL is missing).
+powershell -NoProfile -Command "$d = Get-Item 'gpu\dolladollabill_gpu.dll' -ErrorAction SilentlyContinue; $s = (Get-ChildItem 'gpu\kernel.cu','gpu\*.cuh' | Sort-Object LastWriteTime)[-1].LastWriteTime; if (-not $d -or $s -gt $d.LastWriteTime) { exit 1 } else { exit 0 }"
+if not errorlevel 1 (
+    echo   GPU DLL is up to date.
+    goto :gpu_done
+)
+echo   CUDA source changed - rebuilding the GPU DLL...
+call gpu\build.bat
+set "GPU_RESULT=%errorlevel%"
+cd /d "%~dp0"
+if "%GPU_RESULT%"=="0" goto :gpu_done
+if "%GPU_RESULT%"=="2" if exist "gpu\dolladollabill_gpu.dll" (
+    echo   WARNING: CUDA toolchain unavailable - using the existing prebuilt GPU DLL.
+    goto :gpu_done
+)
+set "MSG=GPU DLL build failed. See the errors above."
+goto :fail
+:gpu_done
+
 set "EXTRA_BINARIES="
 if exist "core\target\release\dolladollabill_core.dll" (
     set EXTRA_BINARIES=--add-binary "core\target\release\dolladollabill_core.dll;."
@@ -61,28 +103,12 @@ if exist "gpu\dolladollabill_gpu.dll" (
     call set EXTRA_BINARIES=%%EXTRA_BINARIES%% --add-binary "gpu\dolladollabill_gpu.dll;."
     echo   GPU DLL:   bundled
 ) else (
-    echo   WARNING: no GPU DLL - GPU acceleration will be unavailable. Run gpu\build.bat to build it.
+    echo   WARNING: no GPU DLL - GPU acceleration will be unavailable. Install the CUDA Toolkit and run this again.
 )
-
-rem ---------------------------------------------------------------- Version
-echo.
-echo [3/6] Recording build version...
-set BUILD_COMMIT=
-set BUILD_DIRTY=False
-for /f %%i in ('git rev-parse HEAD 2^>nul') do set BUILD_COMMIT=%%i
-for /f %%i in ('git status --porcelain -uno 2^>nul') do set BUILD_DIRTY=True
-if "%BUILD_COMMIT%"=="" (
-    echo   WARNING: git commit not found - the update check will be disabled in this build.
-    > src\_build_info.py echo BUILD_COMMIT = None
-) else (
-    > src\_build_info.py echo BUILD_COMMIT = "%BUILD_COMMIT%"
-    echo   Commit: %BUILD_COMMIT%   Uncommitted changes: %BUILD_DIRTY%
-)
->> src\_build_info.py echo BUILD_DIRTY = %BUILD_DIRTY%
 
 rem ---------------------------------------------------------------- PyInstaller
 echo.
-echo [4/6] Building the app with PyInstaller...
+echo [5/7] Building the app with PyInstaller...
 python -m PyInstaller --noconfirm --clean --onedir --windowed ^
     --name DollaDollaBill ^
     --hidden-import pystray._win32 ^
@@ -96,7 +122,7 @@ if not exist "dist\DollaDollaBill\DollaDollaBill.exe" (
 
 rem ---------------------------------------------------------------- Inno Setup
 echo.
-echo [5/6] Locating Inno Setup...
+echo [6/7] Locating Inno Setup...
 call :find_iscc
 if not defined ISCC (
     echo   Inno Setup not found - installing it with winget...
@@ -110,7 +136,7 @@ if not defined ISCC (
 echo   Using: %ISCC%
 
 echo.
-echo [6/6] Compiling the installer...
+echo [7/7] Compiling the installer...
 if exist "installer\Output\DollaDollaBill_Setup.exe" del /q "installer\Output\DollaDollaBill_Setup.exe"
 "%ISCC%" /Q "installer\setup.iss"
 if not exist "installer\Output\DollaDollaBill_Setup.exe" (
