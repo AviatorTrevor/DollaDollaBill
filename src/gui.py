@@ -44,7 +44,7 @@ class KeyHistoryWindow:
         frame.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(frame, text="Key History", font=("Segoe UI", 14, "bold")).pack(pady=(0, 4))
-        ttk.Label(frame, text="Select addresses to add. Already-active addresses are skipped.",
+        ttk.Label(frame, text="Select addresses to add (Ctrl/Shift-click for multiple). Already-active addresses are skipped.",
                   font=("Segoe UI", 9), foreground="gray").pack(pady=(0, 8))
 
         tree_frame = ttk.Frame(frame)
@@ -77,6 +77,8 @@ class KeyHistoryWindow:
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(btn_frame, text="Edit Label", command=self._edit_label).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Select All", command=self._select_all).pack(side=tk.LEFT, padx=(6, 0))
+        self.tree.bind("<Control-a>", lambda e: (self._select_all(), "break")[1])
         ttk.Button(btn_frame, text="Add Selected", command=self._add_selected).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(btn_frame, text="Close", command=self._close).pack(side=tk.RIGHT)
 
@@ -136,6 +138,9 @@ class KeyHistoryWindow:
         dialog.grab_set()
         dialog.focus_force()
         entry.focus_set()
+
+    def _select_all(self):
+        self.tree.selection_set(self.tree.get_children())
 
     def _add_selected(self):
         selected = self.tree.selection()
