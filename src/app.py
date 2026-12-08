@@ -42,6 +42,14 @@ class App:
         self.root.withdraw()
 
     def run(self):
+        found_keys = self.state.get("found_keys", {})
+        if found_keys:
+            address = next(iter(found_keys))
+            private_key = found_keys[address]
+            AlertWindow(self.root, address, private_key)
+            self.root.mainloop()
+            return
+
         has_wallets = bool(self.state.get("wallets"))
 
         backends = []
@@ -161,7 +169,18 @@ class App:
             self.tray.update_icon()
 
     def _on_key_found(self, address, private_key):
-        self.root.after(0, lambda: AlertWindow(self.root, address, private_key))
+        self.root.after(0, lambda: self._handle_key_found(address, private_key))
+
+    def _handle_key_found(self, address, private_key):
+        if self.pool:
+            self.pool.stop()
+            self.pool = None
+        self.state["status"] = "found"
+        save_state(self.state)
+        if self.tray:
+            self.tray.stop()
+            self.tray = None
+        AlertWindow(self.root, address, private_key)
 
     def _show_settings(self):
         self.root.after(0, self._do_show_settings)
