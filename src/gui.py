@@ -1,5 +1,6 @@
 import ctypes
 import math
+import os
 import threading
 import time
 import tkinter as tk
@@ -26,10 +27,11 @@ def _get_mouse_pos():
 
 
 class SetupWindow:
-    def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None):
+    def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None, initial_cores=None):
         self.root = root
         self.on_complete = on_complete
         self.on_cancel = on_cancel
+        self._initial_cores = initial_cores
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
@@ -43,6 +45,16 @@ class SetupWindow:
 
         ttk.Label(frame, text="DollaDollaBill", font=("Segoe UI", 18, "bold")).pack()
         ttk.Label(frame, text="Enter your Bitcoin wallet addresses below.", font=("Segoe UI", 10)).pack(pady=(4, 12))
+
+        cores_frame = ttk.Frame(frame)
+        cores_frame.pack(fill=tk.X, pady=(0, 8))
+        max_cores = os.cpu_count() or 1
+        ttk.Label(cores_frame, text="CPU cores to use:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        ttk.Label(cores_frame, text=f"(max: {max_cores})", font=("Segoe UI", 9), foreground="gray").pack(side=tk.RIGHT)
+        default_cores = self._initial_cores if self._initial_cores else max(1, max_cores - 1)
+        self.cores_var = tk.IntVar(value=default_cores)
+        cores_spin = ttk.Spinbox(cores_frame, from_=1, to=max_cores, textvariable=self.cores_var, width=4, font=("Segoe UI", 10))
+        cores_spin.pack(side=tk.RIGHT, padx=(0, 6))
 
         entry_frame = ttk.Frame(frame)
         entry_frame.pack(fill=tk.X)
@@ -96,8 +108,9 @@ class SetupWindow:
         if not wallets:
             messagebox.showwarning("No Wallets", "Please add at least one wallet address.", parent=self.win)
             return
+        num_cores = self.cores_var.get()
         self.win.destroy()
-        self.on_complete(wallets)
+        self.on_complete(wallets, num_cores)
 
     def _on_close(self):
         self.win.destroy()
@@ -108,9 +121,10 @@ class SetupWindow:
 
 
 class StatsWindow:
-    def __init__(self, root: tk.Tk, state: dict):
+    def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False):
         self.root = root
         self.state = state
+        self.use_rust = use_rust
         self._closed = False
 
         self.win = tk.Toplevel(root)
@@ -158,17 +172,21 @@ class StatsWindow:
         total_time_sec = (guess_ns + check_ns) / 1_000_000_000
         keys_per_sec = total / total_time_sec if total_time_sec > 0 else 0
 
+        coverage_pct = (total / SECP256K1_ORDER) * 100 if total > 0 else 0.0
+        coverage_fixed = f"{coverage_pct:.10f}%"
         if total > 0:
             coverage_exp = math.log10(total) - math.log10(SECP256K1_ORDER) + 2
-            if coverage_exp < -15:
-                coverage = f"~10^{coverage_exp:.1f} %"
-            else:
-                coverage = f"{(total / SECP256K1_ORDER) * 100:.2e} %"
+            coverage_sci = f"(~10^{coverage_exp:.1f} %)"
         else:
-            coverage = "0 %"
+            coverage_sci = ""
+
+        num_cores = self.state.get("num_cores", "?")
+        backend = "Rust (libsecp256k1)" if self.use_rust else "Python (ecdsa)"
 
         lines = [
             f"Status:              {status.upper()}",
+            f"Backend:             {backend}",
+            f"CPU cores:           {num_cores}",
             f"Target wallets:      {len(wallets)}",
             f"Found keys:          {len(found)}",
             "",
@@ -177,7 +195,8 @@ class StatsWindow:
             f"Avg check time:      {avg_check:.6f} ms",
             f"Throughput:          {keys_per_sec:,.1f} keys/sec",
             "",
-            f"Keyspace coverage:   {coverage}",
+            f"Keyspace coverage:   {coverage_fixed}",
+            f"                     {coverage_sci}",
             f"Keyspace size:       ~2^256 ({SECP256K1_ORDER:.4e})",
             "",
             f"Current key:         {current}",

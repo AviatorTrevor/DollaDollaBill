@@ -1,0 +1,16 @@
+[package]
+name = "dolladollabill_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+secp256k1 = "0.33"
+sha2 = "0.10"
+ripemd = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true

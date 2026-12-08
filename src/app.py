@@ -1,10 +1,20 @@
+import os
 import tkinter as tk
 from tkinter import messagebox
 
 from src.gui import AlertWindow, SetupWindow, StatsWindow
 from src.state import load_state, save_state
 from src.tray import TrayIcon
-from src.worker import WorkerPool
+
+try:
+    from src.rust_worker import RustWorkerPool, is_available as rust_available
+
+    USE_RUST = rust_available()
+except ImportError:
+    USE_RUST = False
+
+if not USE_RUST:
+    from src.worker import WorkerPool as PythonWorkerPool
 
 
 class App:
@@ -18,11 +28,17 @@ class App:
             self.state["status"] = "paused"
             save_state(self.state)
 
+        if "num_cores" not in self.state:
+            self.state["num_cores"] = max(1, (os.cpu_count() or 2) - 1)
+
         self.root = tk.Tk()
         self.root.withdraw()
 
     def run(self):
         has_wallets = bool(self.state.get("wallets"))
+
+        backend = "Rust (libsecp256k1)" if USE_RUST else "Python (ecdsa)"
+        print(f"DollaDollaBill - Backend: {backend}")
 
         if self.background or has_wallets:
             self._start_tray()
@@ -33,10 +49,17 @@ class App:
 
     def _show_setup(self):
         existing = self.state.get("wallets", [])
-        SetupWindow(self.root, existing, self._on_setup_complete)
+        num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
+        SetupWindow(self.root, existing, self._on_setup_complete, initial_cores=num_cores)
 
-    def _on_setup_complete(self, wallets):
+    def _show_setup_from_tray(self):
+        existing = self.state.get("wallets", [])
+        num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
+        SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None, initial_cores=num_cores)
+
+    def _on_setup_complete(self, wallets, num_cores):
         self.state["wallets"] = wallets
+        self.state["num_cores"] = num_cores
         self.state["status"] = "idle"
         self.state["current_key"] = None
         self.state["start_key"] = None
@@ -45,6 +68,18 @@ class App:
         self.state["total_check_time_ns"] = 0
         save_state(self.state)
         self._start_tray()
+
+    def _on_setup_from_tray(self, wallets, num_cores):
+        self.state["wallets"] = wallets
+        self.state["num_cores"] = num_cores
+        self.state["status"] = "idle"
+        self.state["current_key"] = None
+        self.state["start_key"] = None
+        self.state["total_guesses"] = 0
+        self.state["total_guess_time_ns"] = 0
+        self.state["total_check_time_ns"] = 0
+        save_state(self.state)
+        self._start_pool()
 
     def _start_tray(self):
         self.tray = TrayIcon(
@@ -67,20 +102,11 @@ class App:
         else:
             self._start_pool()
 
-    def _show_setup_from_tray(self):
-        existing = self.state.get("wallets", [])
-        SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None)
-
-    def _on_setup_from_tray(self, wallets):
-        self.state["wallets"] = wallets
-        self.state["status"] = "idle"
-        self.state["current_key"] = None
-        self.state["start_key"] = None
-        self.state["total_guesses"] = 0
-        self.state["total_guess_time_ns"] = 0
-        self.state["total_check_time_ns"] = 0
-        save_state(self.state)
-        self._start_pool()
+    def _create_pool(self):
+        num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
+        if USE_RUST:
+            return RustWorkerPool(self.state, self._on_key_found, num_cores=num_cores)
+        return PythonWorkerPool(self.state, self._on_key_found)
 
     def _start_pool(self):
         if self.pool and self.pool.is_paused:
@@ -88,7 +114,7 @@ class App:
         else:
             if self.pool and self.pool.is_running:
                 return
-            self.pool = WorkerPool(self.state, self._on_key_found)
+            self.pool = self._create_pool()
             self.pool.start()
         if self.tray:
             self.tray.update_icon()
@@ -103,7 +129,7 @@ class App:
         self.root.after(0, lambda: AlertWindow(self.root, address, private_key))
 
     def _show_stats(self):
-        self.root.after(0, lambda: StatsWindow(self.root, self.state))
+        self.root.after(0, lambda: StatsWindow(self.root, self.state, use_rust=USE_RUST))
 
     def _restart(self):
         self.root.after(0, self._do_restart)
