@@ -1,8 +1,7 @@
-import secrets
+import os
 import threading
 import time
 
-from src.bitcoin_utils import SECP256K1_ORDER
 from src.state import save_state
 
 SAVE_INTERVAL_SEC = 5
@@ -17,12 +16,13 @@ class CombinedPool:
         self._pools = []
         self._monitor_thread = None
         self._alive = False
+        self._run_start_time = None
 
         self._prev_total_guesses = state.get("total_guesses", 0)
         self._prev_total_guess_ns = state.get("total_guess_time_ns", 0)
         self._prev_total_check_ns = state.get("total_check_time_ns", 0)
-
-        wallets = state.get("wallets", [])
+        self._prev_runtime_sec = state.get("total_runtime_sec", 0.0)
+        self._session_paused_at = None
 
         if num_cpu_cores > 0:
             try:
@@ -65,9 +65,18 @@ class CombinedPool:
             pool.start()
             print(f"  {name}: started from {sub_state.get('start_key', '?')}")
         self._alive = True
+        self._run_start_time = time.monotonic()
+        self._session_paused_at = None
         self.state["status"] = "running"
         self._monitor_thread = threading.Thread(target=self._monitor, daemon=True)
         self._monitor_thread.start()
+
+    def _elapsed_running_sec(self) -> float:
+        if self._run_start_time is None:
+            return 0.0
+        if self._session_paused_at is not None:
+            return self._session_paused_at - self._run_start_time
+        return time.monotonic() - self._run_start_time
 
     def _monitor(self):
         while self._alive:
@@ -84,16 +93,23 @@ class CombinedPool:
             self.state["total_guesses"] = self._prev_total_guesses + total_guesses
             self.state["total_guess_time_ns"] = self._prev_total_guess_ns + total_guess_ns
             self.state["total_check_time_ns"] = self._prev_total_check_ns + total_check_ns
+            self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
             save_state(self.state)
             time.sleep(SAVE_INTERVAL_SEC)
 
     def pause(self):
+        self._session_paused_at = time.monotonic()
         for _, pool, _ in self._pools:
             pool.pause()
         self.state["status"] = "paused"
+        self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
         save_state(self.state)
 
     def resume(self):
+        if self._session_paused_at is not None:
+            paused_duration = time.monotonic() - self._session_paused_at
+            self._run_start_time += paused_duration
+            self._session_paused_at = None
         for _, pool, _ in self._pools:
             pool.resume()
         self.state["status"] = "running"
@@ -103,6 +119,7 @@ class CombinedPool:
         self._alive = False
         for _, pool, _ in self._pools:
             pool.stop()
+        self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
         save_state(self.state)
 
     @property
@@ -116,3 +133,48 @@ class CombinedPool:
     @property
     def pool_names(self) -> list[str]:
         return [name for name, _, _ in self._pools]
+
+
+def calibrate_cpu(wallets: list[str], max_cores: int | None = None, duration_sec: float = 3.0) -> int:
+    """Run a brief benchmark at different core counts and return the best one."""
+    try:
+        from src.rust_worker import RustWorkerPool, _lib as rust_lib, is_available as rust_ok
+        if not rust_ok() or rust_lib is None:
+            return max(1, (os.cpu_count() or 2) - 1)
+    except ImportError:
+        return max(1, (os.cpu_count() or 2) - 1)
+
+    if max_cores is None:
+        max_cores = os.cpu_count() or 1
+
+    candidates = sorted(set([1, max(1, max_cores // 2), max_cores]))
+    best_cores = candidates[0]
+    best_rate = 0.0
+
+    print(f"Calibrating CPU ({duration_sec:.0f}s per test, {len(candidates)} configs)...")
+
+    for n in candidates:
+        state = {
+            "wallets": wallets,
+            "current_key": None,
+            "total_guesses": 0,
+            "total_guess_time_ns": 0,
+            "total_check_time_ns": 0,
+            "status": "idle",
+        }
+        pool = RustWorkerPool(state, lambda a, k: None, num_cores=n, auto_save=False)
+        pool.start()
+        time.sleep(duration_sec)
+        guesses = 0
+        if pool._handle:
+            stats = rust_lib.pool_get_stats(pool._handle)
+            guesses = stats.total_guesses
+        pool.stop()
+        rate = guesses / duration_sec
+        print(f"  {n} cores: {rate:,.0f} keys/sec")
+        if rate > best_rate:
+            best_rate = rate
+            best_cores = n
+
+    print(f"  Best: {best_cores} cores ({best_rate:,.0f} keys/sec)")
+    return best_cores

@@ -13,6 +13,7 @@ DEFAULT_STATE = {
     "total_guesses": 0,
     "total_guess_time_ns": 0,
     "total_check_time_ns": 0,
+    "total_runtime_sec": 0.0,
     "found_keys": {},
     "status": "idle",
     "checked_ranges": [],

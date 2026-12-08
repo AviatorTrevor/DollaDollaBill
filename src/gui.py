@@ -61,6 +61,8 @@ class SetupWindow:
         self.cores_var = tk.IntVar(value=default_cores)
         cores_spin = ttk.Spinbox(cores_frame, from_=0, to=max_cores, textvariable=self.cores_var, width=4, font=("Segoe UI", 10))
         cores_spin.pack(side=tk.RIGHT, padx=(0, 6))
+        self._calibrate_btn = ttk.Button(cores_frame, text="Auto", width=5, command=self._calibrate_cpu)
+        self._calibrate_btn.pack(side=tk.RIGHT, padx=(0, 4))
 
         gpu_frame = ttk.Frame(hw_frame)
         gpu_frame.pack(fill=tk.X)
@@ -123,6 +125,31 @@ class SetupWindow:
         self.listbox.insert(tk.END, addr)
         self.entry.delete(0, tk.END)
 
+    def _calibrate_cpu(self):
+        wallets = list(self.listbox.get(0, tk.END))
+        if not wallets:
+            messagebox.showinfo("Calibrate", "Add at least one wallet address first.", parent=self.win)
+            return
+        self._calibrate_btn.config(state=tk.DISABLED, text="...")
+        self.win.update()
+        threading.Thread(target=self._run_calibration, args=(wallets,), daemon=True).start()
+
+    def _run_calibration(self, wallets):
+        try:
+            from src.combined_pool import calibrate_cpu
+            best = calibrate_cpu(wallets, duration_sec=3.0)
+            self.win.after(0, lambda: self._apply_calibration(best))
+        except Exception as e:
+            self.win.after(0, lambda: self._apply_calibration(None, str(e)))
+
+    def _apply_calibration(self, best_cores, error=None):
+        self._calibrate_btn.config(state=tk.NORMAL, text="Auto")
+        if error:
+            messagebox.showerror("Calibration Error", error, parent=self.win)
+        elif best_cores is not None:
+            self.cores_var.set(best_cores)
+            messagebox.showinfo("Calibration", f"Optimal: {best_cores} CPU cores", parent=self.win)
+
     def _remove_selected(self):
         sel = self.listbox.curselection()
         if sel:
@@ -151,6 +178,20 @@ class SetupWindow:
             self.on_cancel()
         else:
             self.root.quit()
+
+
+def _format_duration(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    m, s = divmod(s, 60)
+    if m < 60:
+        return f"{m}m {s}s"
+    h, m = divmod(m, 60)
+    if h < 24:
+        return f"{h}h {m}m {s}s"
+    d, h = divmod(h, 24)
+    return f"{d}d {h}h {m}m"
 
 
 class StatsWindow:
@@ -224,6 +265,10 @@ class StatsWindow:
         else:
             backend = "Python (ecdsa)"
 
+        runtime_sec = self.state.get("total_runtime_sec", 0.0)
+        runtime_str = _format_duration(runtime_sec)
+        live_rate = total / runtime_sec if runtime_sec > 0 else 0
+
         lines = [
             f"Status:              {status.upper()}",
             f"Backend:             {backend}",
@@ -235,10 +280,11 @@ class StatsWindow:
             f"Target wallets:      {len(wallets)}",
             f"Found keys:          {len(found)}",
             "",
+            f"Total runtime:       {runtime_str}",
             f"Total guesses:       {total:,}",
+            f"Throughput (live):   {live_rate:,.1f} keys/sec",
             f"Avg guess time:      {avg_guess:.4f} ms",
             f"Avg check time:      {avg_check:.6f} ms",
-            f"Throughput:          {keys_per_sec:,.1f} keys/sec",
             "",
             f"Keyspace coverage:   {coverage_fixed}",
             f"                     {coverage_sci}",
