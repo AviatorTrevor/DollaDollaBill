@@ -1,9 +1,11 @@
 import ctypes
 import math
 import os
+import subprocess
 import threading
 import time
 import tkinter as tk
+from decimal import Decimal, localcontext
 from tkinter import messagebox, ttk
 
 from src.bitcoin_utils import SECP256K1_ORDER, is_searchable_address, validate_bitcoin_address
@@ -390,17 +392,59 @@ def _format_duration(seconds: float) -> str:
     return f"{d}d {h}h {m}m"
 
 
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def _get_gpu_temp():
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, creationflags=_CREATE_NO_WINDOW,
+        )
+        if result.returncode == 0:
+            temp = result.stdout.strip().split("\n")[0].strip()
+            if temp.isdigit():
+                return int(temp)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return None
+
+
+def _get_cpu_temp():
+    try:
+        result = subprocess.run(
+            ["wmic", "/namespace:\\\\root\\wmi", "PATH",
+             "MSAcpi_ThermalZoneTemperature", "get", "CurrentTemperature"],
+            capture_output=True, text=True, timeout=5, creationflags=_CREATE_NO_WINDOW,
+        )
+        if result.returncode == 0:
+            for line in result.stdout.strip().split("\n"):
+                line = line.strip()
+                if line.isdigit():
+                    celsius = (int(line) / 10.0) - 273.15
+                    return round(celsius)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return None
+
+
 class StatsWindow:
-    def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False, pool_names: list[str] | None = None):
+    def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False, pool_names: list[str] | None = None,
+                 on_toggle=None, on_quit=None):
         self.root = root
         self.state = state
         self.use_rust = use_rust
         self.pool_names = pool_names or []
+        self.on_toggle = on_toggle
+        self.on_quit = on_quit
         self._closed = False
+        self._gpu_temp = None
+        self._cpu_temp = None
+        self._temp_counter = 0
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("560x620")
+        self.win.geometry("560x540")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -413,10 +457,17 @@ class StatsWindow:
         self.stats_text = tk.Text(frame, font=("Consolas", 10), height=16, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
         self.stats_text.pack(fill=tk.BOTH, expand=True)
 
-        self.keyspace_canvas = tk.Canvas(frame, height=130, bd=1, relief=tk.SOLID, bg="white")
+        self.keyspace_canvas = tk.Canvas(frame, height=50, bd=1, relief=tk.SOLID, bg="white")
         self.keyspace_canvas.pack(fill=tk.X, pady=(8, 0))
 
-        ttk.Button(frame, text="Close", command=self._close).pack(pady=(8, 0))
+        btn_frame = ttk.Frame(frame)
+        btn_frame.pack(fill=tk.X, pady=(8, 0))
+        if on_toggle:
+            self.toggle_btn = ttk.Button(btn_frame, text="Pause", command=self._on_toggle)
+            self.toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
+        if on_quit:
+            ttk.Button(btn_frame, text="Quit", command=self._on_quit).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Close", command=self._close).pack(side=tk.RIGHT)
 
         self._update()
         self.win.grab_set()
@@ -435,8 +486,6 @@ class StatsWindow:
         guess_ns = self.state.get("total_guess_time_ns", 0)
         check_ns = self.state.get("total_check_time_ns", 0)
         status = self.state.get("status", "idle")
-        current = self.state.get("current_key", "N/A")
-        start = self.state.get("start_key", "N/A")
         wallets = self.state.get("wallets", [])
         ranges = self.state.get("checked_ranges", [])
         found = self.state.get("found_keys", {})
@@ -446,13 +495,10 @@ class StatsWindow:
         total_time_sec = (guess_ns + check_ns) / 1_000_000_000
         keys_per_sec = total / total_time_sec if total_time_sec > 0 else 0
 
-        coverage_pct = (total / SECP256K1_ORDER) * 100 if total > 0 else 0.0
-        coverage_fixed = f"{coverage_pct:.10f}%"
-        if total > 0:
-            coverage_exp = math.log10(total) - math.log10(SECP256K1_ORDER) + 2
-            coverage_sci = f"(~10^{coverage_exp:.1f} %)"
-        else:
-            coverage_sci = ""
+        with localcontext() as ctx:
+            ctx.prec = 80
+            coverage_pct = (Decimal(total) * 100 / Decimal(SECP256K1_ORDER)) if total > 0 else Decimal(0)
+            coverage_fixed = f"{coverage_pct:.60f}%"
 
         num_cores = self.state.get("num_cores", "?")
         gpu_threads = self.state.get("num_gpu_threads", 0)
@@ -486,26 +532,17 @@ class StatsWindow:
             f"Avg guess time:      {avg_guess:.4f} ms",
             f"Avg check time:      {avg_check:.6f} ms",
             "",
-            f"Keyspace coverage:   {coverage_fixed}",
-            f"                     {coverage_sci}",
-            f"Keyspace size:       ~2^256 ({SECP256K1_ORDER:.4e})",
-            "",
+            "Keyspace coverage:",
+            f"  {coverage_fixed}",
         ]
 
         cpu_guesses = self.state.get("cpu_total_guesses", 0)
         gpu_guesses = self.state.get("gpu_total_guesses", 0)
         if cpu_guesses or gpu_guesses:
             if cpu_guesses:
-                cpu_key = self.state.get("cpu_current_key", "N/A")
                 lines.append(f"CPU guesses:         {cpu_guesses:,}")
-                lines.append(f"CPU current key:     {cpu_key}")
             if gpu_guesses:
-                gpu_key = self.state.get("gpu_current_key", "N/A")
                 lines.append(f"GPU guesses:         {gpu_guesses:,}")
-                lines.append(f"GPU current key:     {gpu_key}")
-        else:
-            lines.append(f"Current key:         {current}")
-            lines.append(f"Run start key:       {start}")
 
         lines.append(f"Previous runs:       {len(ranges)}")
 
@@ -520,10 +557,22 @@ class StatsWindow:
                 lines.append(f"  {addr}")
                 lines.append(f"    -> {pk}")
 
+        self._temp_counter += 1
+        if self._temp_counter % 5 == 1:
+            threading.Thread(target=self._fetch_temps, daemon=True).start()
+        if self._gpu_temp is not None:
+            lines.append(f"GPU temperature:     {self._gpu_temp}°C")
+        if self._cpu_temp is not None:
+            lines.append(f"CPU temperature:     {self._cpu_temp}°C")
+
         self.stats_text.config(state=tk.NORMAL)
         self.stats_text.delete("1.0", tk.END)
         self.stats_text.insert("1.0", "\n".join(lines))
         self.stats_text.config(state=tk.DISABLED)
+
+        if hasattr(self, "toggle_btn"):
+            status = self.state.get("status", "idle")
+            self.toggle_btn.config(text="Pause" if status == "running" else "Resume")
 
         self._draw_keyspace()
 
@@ -535,78 +584,56 @@ class StatsWindow:
         c.delete("all")
         c.update_idletasks()
         w = c.winfo_width() or 520
-        h = c.winfo_height() or 90
         pad = 16
         bar_x0, bar_x1 = pad, w - pad
         bar_w = bar_x1 - bar_x0
         bar_y0, bar_y1 = 10, 30
 
         c.create_rectangle(bar_x0, bar_y0, bar_x1, bar_y1, fill="#e0e0e0", outline="#999")
-        c.create_text(bar_x0, bar_y0 - 2, text="0", anchor=tk.SW, font=("Consolas", 7), fill="#888")
-        c.create_text(bar_x1, bar_y0 - 2, text="2²⁵⁶", anchor=tk.SE, font=("Consolas", 7), fill="#888")
 
         order_f = float(SECP256K1_ORDER)
-        markers = []
+        log_order = math.log10(order_f)
 
         cpu_start_hex = self.state.get("cpu_start_key")
         cpu_cur_hex = self.state.get("cpu_current_key")
+        markers = []
         if cpu_start_hex:
             cpu_start = int(cpu_start_hex, 16)
             cpu_cur = int(cpu_cur_hex, 16) if cpu_cur_hex else cpu_start
-            cpu_frac = cpu_start / order_f
-            markers.append(("CPU", "#2266cc", cpu_start, cpu_cur, cpu_frac))
+            markers.append(("#2266cc", cpu_start, cpu_cur, cpu_start / order_f))
 
         gpu_start_hex = self.state.get("gpu_start_key")
         gpu_cur_hex = self.state.get("gpu_current_key")
         if gpu_start_hex:
             gpu_start = int(gpu_start_hex, 16)
             gpu_cur = int(gpu_cur_hex, 16) if gpu_cur_hex else gpu_start
-            gpu_frac = gpu_start / order_f
-            markers.append(("GPU", "#22aa44", gpu_start, gpu_cur, gpu_frac))
+            markers.append(("#22aa44", gpu_start, gpu_cur, gpu_start / order_f))
 
-        marker_xs = []
-        for i, (label, color, start, cur, frac) in enumerate(markers):
+        for color, start, cur, frac in markers:
             x = bar_x0 + frac * bar_w
             x = max(bar_x0 + 1, min(bar_x1 - 1, x))
-            marker_xs.append(x)
             checked = cur - start
-            range_frac = checked / order_f
+            if checked > 0:
+                range_frac = math.log10(checked) / log_order
+            else:
+                range_frac = 0
             range_px = max(2, range_frac * bar_w)
             c.create_rectangle(x, bar_y0 + 1, x + range_px, bar_y1 - 1, fill=color, outline="")
             tri_y = bar_y1 + 2
             c.create_polygon(x - 4, tri_y + 8, x + 4, tri_y + 8, x, tri_y, fill=color, outline="")
 
-        too_close = (len(marker_xs) == 2 and abs(marker_xs[0] - marker_xs[1]) < 120)
+    def _on_toggle(self):
+        if self.on_toggle:
+            self.on_toggle()
 
-        for i, (label, color, start, cur, frac) in enumerate(markers):
-            x = marker_xs[i]
-            abbr = _abbrev_hex(hex(start))
-            checked = cur - start
-            checked_str = f"{checked:,}" if checked < 1_000_000_000 else f"{checked:.2e}"
-            if too_close:
-                anchor = tk.NE if i == 0 else tk.NW
-                offset = -6 if i == 0 else 6
-                label_y = bar_y1 + 14
-            else:
-                anchor = tk.N
-                offset = 0
-                label_y = bar_y1 + 14 + i * 28
-            c.create_text(x + offset, label_y, text=f"{label}: {abbr}", anchor=anchor,
-                          font=("Consolas", 8), fill=color)
-            c.create_text(x + offset, label_y + 12, text=f"checked: {checked_str}",
-                          anchor=anchor, font=("Consolas", 7), fill="#666")
+    def _on_quit(self):
+        self._close()
+        if self.on_quit:
+            self.on_quit()
 
-        if len(markers) == 2:
-            _, _, s1, _, _ = markers[0]
-            _, _, s2, _, _ = markers[1]
-            dist = abs(s1 - s2)
-            if dist > 0:
-                log2_dist = math.log2(dist)
-                dist_text = f"Distance: ~2^{log2_dist:.1f} keys"
-            else:
-                dist_text = "Distance: 0 (same start!)"
-            c.create_text(w // 2, h - 6, text=dist_text, anchor=tk.S,
-                          font=("Consolas", 8, "bold"), fill="#333")
+    def _fetch_temps(self):
+        self._gpu_temp = _get_gpu_temp()
+        self._cpu_temp = _get_cpu_temp()
 
     def _close(self):
         self._closed = True

@@ -51,8 +51,8 @@ class TrayIcon:
             toggle_text = "Start"
 
         items = [
-            pystray.MenuItem(lambda _: self._toggle_label(), self.on_toggle, default=True),
-            pystray.MenuItem("Stats", self.on_stats),
+            pystray.MenuItem(lambda _: self._toggle_label(), self.on_toggle),
+            pystray.MenuItem("Stats", self.on_stats, default=True),
         ]
         if self.on_manage_keys:
             items.append(pystray.MenuItem("Manage Keys", self.on_manage_keys))
