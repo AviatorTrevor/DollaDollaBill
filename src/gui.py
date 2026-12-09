@@ -611,7 +611,7 @@ class StatsWindow:
         self._draw_keyspace()
 
         if not self._closed:
-            self.win.after(5000, self._update)
+            self.win.after(1000, self._update)
 
     def _draw_keyspace(self):
         c = self.keyspace_canvas
