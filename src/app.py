@@ -149,18 +149,23 @@ class App:
             on_manage_keys=self._manage_keys,
             on_utilization=self._set_utilization,
             get_utilization=lambda: self.state.get("utilization_pct", UTILIZATION_DEFAULT),
+            on_gpu_temp_limit=self._set_gpu_temp_limit,
+            get_gpu_temp_limit=lambda: self.state.get("gpu_temp_limit", 0),
         )
         self.tray.start()
 
     def _set_utilization(self, pct):
-        # Runs on the tray thread. The pools handle the change themselves: the Rust and CUDA
-        # workers pick it up within one throttle window or slice, with no restart.
         pct = clamp_utilization(pct)
         self.state["utilization_pct"] = pct
         save_state(self.state)
-        pool = self.pool  # the Tk thread may clear self.pool at any moment
+        pool = self.pool
         if pool:
             pool.set_utilization(pct)
+
+    def _set_gpu_temp_limit(self, temp):
+        self.state["gpu_temp_limit"] = temp
+        self.state.pop("thermal_utilization", None)
+        save_state(self.state)
 
     def _toggle(self):
         if not self.state.get("wallets"):

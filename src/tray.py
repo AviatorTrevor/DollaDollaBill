@@ -5,6 +5,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from src.throttle import UTILIZATION_PRESETS
 
+GPU_TEMP_PRESETS = [0, 50, 55, 60, 65, 70, 75, 80, 85, 90]
+
 
 def _create_icon_image(running=False):
     size = 64
@@ -28,7 +30,8 @@ def _create_icon_image(running=False):
 
 class TrayIcon:
     def __init__(self, on_toggle, on_stats, on_restart, on_quit, get_status,
-                 on_settings=None, on_manage_keys=None, on_utilization=None, get_utilization=None):
+                 on_settings=None, on_manage_keys=None, on_utilization=None, get_utilization=None,
+                 on_gpu_temp_limit=None, get_gpu_temp_limit=None):
         self.on_toggle = on_toggle
         self.on_stats = on_stats
         self.on_restart = on_restart
@@ -38,6 +41,8 @@ class TrayIcon:
         self.on_manage_keys = on_manage_keys
         self.on_utilization = on_utilization
         self.get_utilization = get_utilization
+        self.on_gpu_temp_limit = on_gpu_temp_limit
+        self.get_gpu_temp_limit = get_gpu_temp_limit
         self.icon = None
         self._thread = None
 
@@ -61,6 +66,9 @@ class TrayIcon:
         if self.on_utilization and self.get_utilization:
             items.append(pystray.MenuItem(
                 lambda _: f"Utilization: {self.get_utilization()}%", self._utilization_menu()))
+        if self.on_gpu_temp_limit and self.get_gpu_temp_limit:
+            items.append(pystray.MenuItem(
+                lambda _: self._gpu_temp_label(), self._gpu_temp_menu()))
         items += [
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Restart", self.on_restart),
@@ -80,9 +88,29 @@ class TrayIcon:
         return pystray.Menu(*items)
 
     def _utilization_action(self, pct):
-        # pystray passes no arguments to a zero-argument action, so the preset is captured here.
         def action():
             self.on_utilization(pct)
+        return action
+
+    def _gpu_temp_label(self):
+        limit = self.get_gpu_temp_limit()
+        return f"GPU Temp Limit: {'Off' if limit == 0 else f'{limit}°C'}"
+
+    def _gpu_temp_menu(self):
+        items = []
+        for temp in GPU_TEMP_PRESETS:
+            label = "Off" if temp == 0 else f"{temp}°C"
+            items.append(pystray.MenuItem(
+                label,
+                self._gpu_temp_action(temp),
+                checked=lambda _item, t=temp: self.get_gpu_temp_limit() == t,
+                radio=True,
+            ))
+        return pystray.Menu(*items)
+
+    def _gpu_temp_action(self, temp):
+        def action():
+            self.on_gpu_temp_limit(temp)
         return action
 
     def refresh_menu(self):
