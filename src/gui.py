@@ -1,5 +1,4 @@
 import ctypes
-import math
 import os
 import subprocess
 import threading
@@ -654,18 +653,14 @@ class StatsWindow:
 
         if zoom > 0 and self._zoom_target:
             z_start = float(self._zoom_start_key)
-            z_range = float(self._zoom_checked_at_zoom) / 0.8
-
-            start_x_full = bar_x0 + z_start / float(order) * bar_w
-            start_x = start_x_full * (1 - zoom) + float(bar_x0) * zoom
-
-            scale_full = bar_w / float(order)
-            scale_zoom = bar_w / z_range
-            log_s = math.log(scale_full) * (1 - zoom) + math.log(scale_zoom) * zoom
-            scale = math.exp(log_s)
+            z_checked = float(self._zoom_checked_at_zoom)
+            z_view_start = z_start - z_checked * 0.125
+            z_range = z_checked / 0.8
 
             def key_to_x(k):
-                return start_x + (float(k) - z_start) * scale
+                x_full = bar_x0 + float(k) / float(order) * bar_w
+                x_zoom = bar_x0 + (float(k) - z_view_start) / z_range * bar_w
+                return x_full * (1 - zoom) + x_zoom * zoom
         else:
             def key_to_x(k):
                 return bar_x0 + float(k) / float(order) * bar_w
@@ -688,25 +683,29 @@ class StatsWindow:
         for name, color, start, cur in markers:
             x_s = key_to_x(start)
             x_c = key_to_x(cur)
+            if x_c < bar_x0 or x_s > bar_x1:
+                continue
             x0 = max(bar_x0 + 1, x_s)
-            x1 = max(x0 + 2, x_c)
+            x1 = min(bar_x1 - 1, max(x0 + 2, x_c))
             c.create_rectangle(x0, bar_y0 + 1, x1, bar_y1 - 1, fill=color, outline="")
             tri_x = max(bar_x0 + 1, min(bar_x1 - 1, x_s))
-            tri_y = bar_y1 + 2
-            c.create_polygon(tri_x - 4, tri_y + 8, tri_x + 4, tri_y + 8, tri_x, tri_y,
-                             fill=color, outline="")
+            if bar_x0 <= tri_x <= bar_x1:
+                tri_y = bar_y1 + 2
+                c.create_polygon(tri_x - 4, tri_y + 8, tri_x + 4, tri_y + 8, tri_x, tri_y,
+                                 fill=color, outline="")
 
-        if zoom > 0.5 and self._zoom_target:
+        if zoom > 0.5:
             for name, color, start, cur in markers:
-                if name == self._zoom_target:
-                    start_lbl = _abbrev_hex(hex(start))
-                    cur_lbl = _abbrev_hex(hex(cur))
-                    xs = key_to_x(start)
-                    xc = key_to_x(cur)
-                    c.create_text(max(bar_x0, xs + 2), bar_y0 - 2, text=start_lbl,
-                                  anchor=tk.SW, font=("Consolas", 7), fill=color)
-                    c.create_text(min(w - 2, xc), bar_y0 - 2, text=cur_lbl,
-                                  anchor=tk.SE, font=("Consolas", 7), fill=color)
+                xs = key_to_x(start)
+                xc = key_to_x(cur)
+                if xc < bar_x0 or xs > bar_x1:
+                    continue
+                start_lbl = _abbrev_hex(hex(start))
+                cur_lbl = _abbrev_hex(hex(cur))
+                c.create_text(max(bar_x0, xs + 2), bar_y0 - 2, text=start_lbl,
+                              anchor=tk.SW, font=("Consolas", 7), fill=color)
+                c.create_text(min(w - 2, xc), bar_y0 - 2, text=cur_lbl,
+                              anchor=tk.SE, font=("Consolas", 7), fill=color)
 
     def _zoom_in(self, target):
         if target == "cpu":
@@ -746,14 +745,14 @@ class StatsWindow:
         if self._closed:
             return
         elapsed = time.time() - self._zoom_anim_start_time
-        t = min(1.0, elapsed / 3.0)
+        t = min(1.0, elapsed / 1.5)
         t = t * t * (3 - 2 * t)
         if self._zoom_anim_direction == "in":
             self._zoom_level = t
         else:
             self._zoom_level = 1.0 - t
         self._draw_keyspace()
-        if elapsed < 3.0:
+        if elapsed < 1.5:
             self.win.after(16, self._animate_zoom)
         else:
             self._animating = False
@@ -1026,8 +1025,8 @@ class AlertWindow:
         self._sound_thread = None
 
         self.win = tk.Toplevel(root)
-        self.win.title("!!! KEY FOUND !!!")
-        self.win.geometry("450x280")
+        self.win.title("Status")
+        self.win.geometry("450x220")
         self.win.resizable(False, False)
         self.win.attributes("-topmost", True)
         self.win.protocol("WM_DELETE_WINDOW", lambda: None)
@@ -1038,9 +1037,6 @@ class AlertWindow:
 
         ttk.Label(frame, text="Device Found!", font=("Segoe UI", 22, "bold"), foreground="green").pack(pady=(0, 4))
         ttk.Label(frame, text="Please Notify Trevor!", font=("Segoe UI", 16)).pack(pady=(0, 16))
-
-        ttk.Label(frame, text=f"Address: {address}", font=("Consolas", 9), wraplength=400).pack(anchor=tk.W)
-        ttk.Label(frame, text="Private key saved to disk.", font=("Segoe UI", 10)).pack(anchor=tk.W, pady=(4, 16))
 
         ttk.Button(frame, text="OK", command=self._dismiss).pack()
 
