@@ -652,14 +652,13 @@ class StatsWindow:
         zoom = self._zoom_level
 
         if zoom > 0 and self._zoom_target:
-            z_start = float(self._zoom_start_key)
             z_checked = float(self._zoom_checked_at_zoom)
-            z_view_start = z_start - z_checked * 0.125
             z_range = z_checked / 0.8
 
             def key_to_x(k):
                 x_full = bar_x0 + float(k) / float(order) * bar_w
-                x_zoom = bar_x0 + (float(k) - z_view_start) / z_range * bar_w
+                offset = float(k - self._zoom_start_key)
+                x_zoom = bar_x0 + offset / z_range * bar_w
                 return x_full * (1 - zoom) + x_zoom * zoom
         else:
             def key_to_x(k):
@@ -686,7 +685,7 @@ class StatsWindow:
             if x_c < bar_x0 or x_s > bar_x1:
                 continue
             x0 = max(bar_x0 + 1, x_s)
-            x1 = min(bar_x1 - 1, max(x0 + 2, x_c))
+            x1 = max(x0 + 2, x_c)
             c.create_rectangle(x0, bar_y0 + 1, x1, bar_y1 - 1, fill=color, outline="")
             tri_x = max(bar_x0 + 1, min(bar_x1 - 1, x_s))
             if bar_x0 <= tri_x <= bar_x1:
