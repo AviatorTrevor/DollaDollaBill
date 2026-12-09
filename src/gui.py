@@ -443,7 +443,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("1120x540")
+        self.win.geometry("694x540")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -497,7 +497,7 @@ class StatsWindow:
         with localcontext() as ctx:
             ctx.prec = 150
             coverage_pct = (Decimal(total) * 100 / Decimal(SECP256K1_ORDER)) if total > 0 else Decimal(0)
-            coverage_fixed = f"{coverage_pct:.120f}%"
+            coverage_fixed = f"{coverage_pct:.70f}%"
 
         num_cores = self.state.get("num_cores", "?")
         gpu_threads = self.state.get("num_gpu_threads", 0)
