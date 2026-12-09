@@ -494,6 +494,7 @@ class StatsWindow:
             self.toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
         if on_quit:
             ttk.Button(btn_frame, text="Quit", command=self._on_quit).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Test", command=self._test_alert).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(btn_frame, text="Close", command=self._close).pack(side=tk.RIGHT)
 
         self._update()
@@ -652,6 +653,11 @@ class StatsWindow:
             tri_y = bar_y1 + 2
             c.create_polygon(x - 4, tri_y + 8, x + 4, tri_y + 8, x, tri_y, fill=color, outline="")
 
+    def _test_alert(self):
+        AlertWindow(self.root, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+                    "0000000000000000000000000000000000000000000000000000000000000001",
+                    on_dismiss=None)
+
     def _on_toggle(self):
         if self.on_toggle:
             self.on_toggle()
@@ -673,6 +679,7 @@ class StatsWindow:
 class SettingsWindow:
     """Lightweight dialog to change CPU/GPU thread counts without resetting keys."""
     GPU_THREAD_OPTIONS = SetupWindow.GPU_THREAD_OPTIONS
+    GPU_TEMP_OPTIONS = SetupWindow.GPU_TEMP_OPTIONS
 
     def __init__(self, root: tk.Tk, state: dict, on_apply, gpu_available=False, on_cancel=None):
         self.root = root
@@ -682,7 +689,7 @@ class SettingsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Settings")
-        self.win.geometry("400x160")
+        self.win.geometry("400x195")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -704,7 +711,7 @@ class SettingsWindow:
                      width=4, font=("Segoe UI", 10)).pack(side=tk.RIGHT)
 
         gpu_row = ttk.Frame(hw_frame)
-        gpu_row.pack(fill=tk.X)
+        gpu_row.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(gpu_row, text="GPU threads:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
         if gpu_available:
             cur_gpu = state.get("num_gpu_threads", 0)
@@ -722,6 +729,24 @@ class SettingsWindow:
             ttk.Label(gpu_row, text="(no CUDA)", font=("Segoe UI", 9),
                       foreground="gray").pack(side=tk.RIGHT)
 
+        temp_row = ttk.Frame(hw_frame)
+        temp_row.pack(fill=tk.X)
+        ttk.Label(temp_row, text="GPU temp limit:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        cur_temp = state.get("gpu_temp_limit", 0)
+        default_temp_label = "Off"
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if val == cur_temp:
+                default_temp_label = label
+                break
+        self.gpu_temp_var = tk.StringVar(value=default_temp_label)
+        if gpu_available:
+            ttk.Combobox(temp_row, textvariable=self.gpu_temp_var, width=6,
+                         values=[l for l, _ in self.GPU_TEMP_OPTIONS],
+                         state="readonly", font=("Segoe UI", 10)).pack(side=tk.RIGHT)
+        else:
+            ttk.Label(temp_row, text="(no CUDA)", font=("Segoe UI", 9),
+                      foreground="gray").pack(side=tk.RIGHT)
+
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(btn_frame, text="Apply", command=self._apply).pack(side=tk.RIGHT, padx=(6, 0))
@@ -737,6 +762,12 @@ class SettingsWindow:
         y = (window.winfo_screenheight() - h) // 2
         window.geometry(f"+{x}+{y}")
 
+    def _gpu_temp_limit_value(self) -> int:
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if label == self.gpu_temp_var.get():
+                return val
+        return 0
+
     def _apply(self):
         num_cores = self.cores_var.get()
         gpu_threads = 0
@@ -749,8 +780,9 @@ class SettingsWindow:
                                    "Select at least one CPU core or enable GPU threads.",
                                    parent=self.win)
             return
+        gpu_temp_limit = self._gpu_temp_limit_value()
         self.win.destroy()
-        self.on_apply(num_cores, gpu_threads)
+        self.on_apply(num_cores, gpu_threads, gpu_temp_limit)
 
     def _close(self):
         self.win.destroy()

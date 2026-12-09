@@ -229,12 +229,14 @@ class App:
         SettingsWindow(self.root, self.state, self._on_settings_applied,
                        gpu_available=USE_CUDA, on_cancel=self._on_settings_cancel)
 
-    def _on_settings_applied(self, num_cores, gpu_threads):
+    def _on_settings_applied(self, num_cores, gpu_threads, gpu_temp_limit=0):
         if self.pool:
             self.pool.stop()
             self.pool = None
         self.state["num_cores"] = num_cores
         self.state["num_gpu_threads"] = gpu_threads
+        self.state["gpu_temp_limit"] = gpu_temp_limit
+        self.state.pop("thermal_utilization", None)
         save_state(self.state)
         if getattr(self, "_was_running_before_settings", False):
             self._start_pool()
