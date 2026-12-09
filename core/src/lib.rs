@@ -44,7 +44,7 @@ pub struct FoundResult {
     matched_hash: [u8; 20],
 }
 
-struct PoolInner {
+pub struct PoolInner {
     running: AtomicBool,
     paused: AtomicBool,
     utilization: AtomicU32,
@@ -129,11 +129,11 @@ fn worker_fn(
     let has_uncompressed = !uncompressed_targets.is_empty();
     let has_script = !script_targets.is_empty();
 
-    let sk = match SecretKey::from_byte_array(current) {
+    let sk = match SecretKey::from_secret_bytes(current) {
         Ok(sk) => sk,
         Err(_) => {
             increment_key(&mut current, num_workers);
-            match SecretKey::from_byte_array(current) {
+            match SecretKey::from_secret_bytes(current) {
                 Ok(sk) => sk,
                 Err(_) => return,
             }
@@ -146,7 +146,7 @@ fn worker_fn(
     let step_pub = {
         let mut step_bytes = [0u8; 32];
         step_bytes[24..32].copy_from_slice(&(num_workers as u64).to_be_bytes());
-        let step_sk = SecretKey::from_byte_array(step_bytes).expect("step key valid");
+        let step_sk = SecretKey::from_secret_bytes(step_bytes).expect("step key valid");
         PublicKey::from_secret_key(&step_sk)
     };
 
@@ -178,7 +178,7 @@ fn worker_fn(
                 }
                 Err(_) => {
                     increment_key(&mut current, num_workers);
-                    match SecretKey::from_byte_array(current) {
+                    match SecretKey::from_secret_bytes(current) {
                         Ok(sk) => current_pub = PublicKey::from_secret_key(&sk),
                         Err(_) => continue,
                     }

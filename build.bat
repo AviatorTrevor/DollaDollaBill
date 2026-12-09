@@ -109,7 +109,9 @@ echo   Rust core and GPU DLLs will be bundled.
 rem ---------------------------------------------------------------- PyInstaller
 echo.
 echo [5/7] Building the app with PyInstaller...
+set "PYTHONWARNINGS=ignore::SyntaxWarning"
 python -m PyInstaller --noconfirm --clean --onedir --windowed ^
+    --log-level ERROR ^
     --name DollaDollaBill ^
     --hidden-import pystray._win32 ^
     --hidden-import src._build_info ^

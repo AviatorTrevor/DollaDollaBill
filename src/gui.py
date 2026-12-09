@@ -1,5 +1,4 @@
 import ctypes
-import math
 import os
 import subprocess
 import threading
@@ -444,7 +443,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("560x540")
+        self.win.geometry("1120x540")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -496,9 +495,9 @@ class StatsWindow:
         keys_per_sec = total / total_time_sec if total_time_sec > 0 else 0
 
         with localcontext() as ctx:
-            ctx.prec = 80
+            ctx.prec = 150
             coverage_pct = (Decimal(total) * 100 / Decimal(SECP256K1_ORDER)) if total > 0 else Decimal(0)
-            coverage_fixed = f"{coverage_pct:.60f}%"
+            coverage_fixed = f"{coverage_pct:.120f}%"
 
         num_cores = self.state.get("num_cores", "?")
         gpu_threads = self.state.get("num_gpu_threads", 0)
@@ -532,7 +531,7 @@ class StatsWindow:
             f"Avg guess time:      {avg_guess:.4f} ms",
             f"Avg check time:      {avg_check:.6f} ms",
             "",
-            "Keyspace coverage:",
+            "Coverage:",
             f"  {coverage_fixed}",
         ]
 
@@ -577,7 +576,7 @@ class StatsWindow:
         self._draw_keyspace()
 
         if not self._closed:
-            self.win.after(1000, self._update)
+            self.win.after(5000, self._update)
 
     def _draw_keyspace(self):
         c = self.keyspace_canvas
@@ -591,8 +590,7 @@ class StatsWindow:
 
         c.create_rectangle(bar_x0, bar_y0, bar_x1, bar_y1, fill="#e0e0e0", outline="#999")
 
-        order_f = float(SECP256K1_ORDER)
-        log_order = math.log10(order_f)
+        order = SECP256K1_ORDER
 
         cpu_start_hex = self.state.get("cpu_start_key")
         cpu_cur_hex = self.state.get("cpu_current_key")
@@ -600,23 +598,21 @@ class StatsWindow:
         if cpu_start_hex:
             cpu_start = int(cpu_start_hex, 16)
             cpu_cur = int(cpu_cur_hex, 16) if cpu_cur_hex else cpu_start
-            markers.append(("#2266cc", cpu_start, cpu_cur, cpu_start / order_f))
+            markers.append(("#2266cc", cpu_start, cpu_cur))
 
         gpu_start_hex = self.state.get("gpu_start_key")
         gpu_cur_hex = self.state.get("gpu_current_key")
         if gpu_start_hex:
             gpu_start = int(gpu_start_hex, 16)
             gpu_cur = int(gpu_cur_hex, 16) if gpu_cur_hex else gpu_start
-            markers.append(("#22aa44", gpu_start, gpu_cur, gpu_start / order_f))
+            markers.append(("#22aa44", gpu_start, gpu_cur))
 
-        for color, start, cur, frac in markers:
-            x = bar_x0 + frac * bar_w
+        for color, start, cur in markers:
+            start_frac = start / order
+            x = bar_x0 + start_frac * bar_w
             x = max(bar_x0 + 1, min(bar_x1 - 1, x))
             checked = cur - start
-            if checked > 0:
-                range_frac = math.log10(checked) / log_order
-            else:
-                range_frac = 0
+            range_frac = checked / order if checked > 0 else 0
             range_px = max(2, range_frac * bar_w)
             c.create_rectangle(x, bar_y0 + 1, x + range_px, bar_y1 - 1, fill=color, outline="")
             tri_y = bar_y1 + 2
