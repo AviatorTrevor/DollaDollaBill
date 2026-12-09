@@ -171,9 +171,12 @@ class KeyHistoryWindow:
 class SetupWindow:
     GPU_THREAD_OPTIONS = [("Off", 0), ("8K", 8192), ("16K", 16384), ("32K", 32768), ("65K", 65536)]
 
+    GPU_TEMP_OPTIONS = [("Off", 0)] + [(f"{t}°C", t) for t in range(35, 95, 5)]
+
     def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None,
                  initial_cores=None, gpu_available=False, initial_gpu_threads=0,
-                 key_history=None, on_save_history=None, initial_utilization=UTILIZATION_DEFAULT):
+                 key_history=None, on_save_history=None, initial_utilization=UTILIZATION_DEFAULT,
+                 initial_gpu_temp_limit=0):
         self.root = root
         self.on_complete = on_complete
         self.on_cancel = on_cancel
@@ -183,7 +186,7 @@ class SetupWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
-        self.win.geometry("520x600")
+        self.win.geometry("520x630")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center(self.win)
@@ -239,6 +242,24 @@ class SetupWindow:
                  command=self._on_util_change, highlightthickness=0).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
         self._on_util_change()
+        temp_frame = ttk.Frame(hw_frame)
+        temp_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(temp_frame, text="GPU temp limit:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        default_temp_label = "Off"
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if val == initial_gpu_temp_limit:
+                default_temp_label = label
+                break
+        self.gpu_temp_var = tk.StringVar(value=default_temp_label)
+        if gpu_available:
+            gpu_temp_combo = ttk.Combobox(temp_frame, textvariable=self.gpu_temp_var, width=6,
+                                          values=[label for label, _ in self.GPU_TEMP_OPTIONS],
+                                          state="readonly", font=("Segoe UI", 10))
+            gpu_temp_combo.pack(side=tk.RIGHT, padx=(0, 6))
+        else:
+            ttk.Label(temp_frame, text="(no CUDA GPU)", font=("Segoe UI", 9),
+                      foreground="gray").pack(side=tk.RIGHT)
+
         ttk.Label(hw_frame, text="Lower values leave CPU and GPU time free for other programs.",
                   font=("Segoe UI", 8), foreground="gray").pack(fill=tk.X, pady=(2, 0))
 
@@ -342,6 +363,12 @@ class SetupWindow:
     def _on_util_change(self, _value=None):
         self._util_label.config(text=f"{self._utilization_value()}%")
 
+    def _gpu_temp_limit_value(self) -> int:
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if label == self.gpu_temp_var.get():
+                return val
+        return 0
+
     def _start(self):
         wallets = list(self.listbox.get(0, tk.END))
         if not wallets:
@@ -357,8 +384,9 @@ class SetupWindow:
             messagebox.showwarning("No Hardware", "Select at least one CPU core or enable GPU threads.", parent=self.win)
             return
         utilization = self._utilization_value()
+        gpu_temp_limit = self._gpu_temp_limit_value()
         self.win.destroy()
-        self.on_complete(wallets, num_cores, gpu_threads, utilization)
+        self.on_complete(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
 
     def _on_close(self):
         self.win.destroy()
@@ -443,7 +471,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("694x540")
+        self.win.geometry("569x540")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -497,7 +525,7 @@ class StatsWindow:
         with localcontext() as ctx:
             ctx.prec = 150
             coverage_pct = (Decimal(total) * 100 / Decimal(SECP256K1_ORDER)) if total > 0 else Decimal(0)
-            coverage_fixed = f"{coverage_pct:.70f}%"
+            coverage_fixed = f"{coverage_pct:.65f}%"
 
         num_cores = self.state.get("num_cores", "?")
         gpu_threads = self.state.get("num_gpu_threads", 0)
@@ -521,6 +549,12 @@ class StatsWindow:
         if gpu_threads:
             lines.append(f"GPU threads:         {gpu_threads:,}")
         lines.append(f"Utilization:         {clamp_utilization(self.state.get('utilization_pct', 100))}%")
+        thermal_util = self.state.get("thermal_utilization")
+        gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
+        if gpu_temp_limit > 0 and thermal_util is not None:
+            user_pct = clamp_utilization(self.state.get('utilization_pct', 100))
+            effective = min(user_pct, thermal_util)
+            lines.append(f"Thermal limit:       {gpu_temp_limit}°C (effective: {effective}%)")
         lines += [
             f"Target wallets:      {len(wallets)}",
             f"Found keys:          {len(found)}",

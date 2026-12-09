@@ -1,10 +1,30 @@
 import os
+import subprocess
 import threading
 import time
 
 from src.state import save_state
+from src.throttle import UTILIZATION_MAX, UTILIZATION_MIN
 
 SAVE_INTERVAL_SEC = 5
+_THERMAL_CHECK_SEC = 60
+_THERMAL_STEP = 10
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def _read_gpu_temp():
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, creationflags=_CREATE_NO_WINDOW,
+        )
+        if result.returncode == 0:
+            temp = result.stdout.strip().split("\n")[0].strip()
+            if temp.isdigit():
+                return int(temp)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return None
 
 
 class CombinedPool:
@@ -23,6 +43,9 @@ class CombinedPool:
         self._prev_total_check_ns = state.get("total_check_time_ns", 0)
         self._prev_runtime_sec = state.get("total_runtime_sec", 0.0)
         self._session_paused_at = None
+
+        self._thermal_utilization = UTILIZATION_MAX
+        self._last_thermal_check = 0.0
 
         if num_cpu_cores > 0:
             try:
@@ -81,8 +104,49 @@ class CombinedPool:
         while self._alive:
             self._aggregate_stats()
             self.state["total_runtime_sec"] = self._prev_runtime_sec + self._elapsed_running_sec()
+            self._thermal_regulate()
             save_state(self.state)
             time.sleep(SAVE_INTERVAL_SEC)
+
+    def _thermal_regulate(self):
+        temp_limit = self.state.get("gpu_temp_limit", 0)
+        if temp_limit <= 0:
+            if self._thermal_utilization < UTILIZATION_MAX:
+                self._thermal_utilization = UTILIZATION_MAX
+                self._apply_effective_utilization()
+                self.state["thermal_utilization"] = self._thermal_utilization
+            return
+
+        now = time.monotonic()
+        if now - self._last_thermal_check < _THERMAL_CHECK_SEC:
+            return
+        self._last_thermal_check = now
+
+        gpu_temp = _read_gpu_temp()
+        if gpu_temp is None:
+            return
+
+        changed = False
+        if gpu_temp > temp_limit:
+            new = max(UTILIZATION_MIN, self._thermal_utilization - _THERMAL_STEP)
+            if new != self._thermal_utilization:
+                self._thermal_utilization = new
+                changed = True
+        elif gpu_temp <= temp_limit:
+            new = min(UTILIZATION_MAX, self._thermal_utilization + _THERMAL_STEP)
+            if new != self._thermal_utilization:
+                self._thermal_utilization = new
+                changed = True
+
+        self.state["thermal_utilization"] = self._thermal_utilization
+        if changed:
+            self._apply_effective_utilization()
+
+    def _apply_effective_utilization(self):
+        user_pct = self.state.get("utilization_pct", UTILIZATION_MAX)
+        effective = min(user_pct, self._thermal_utilization)
+        for _, pool, _ in self._pools:
+            pool.set_utilization(effective)
 
     def pause(self):
         self._session_paused_at = time.monotonic()
@@ -103,8 +167,9 @@ class CombinedPool:
         save_state(self.state)
 
     def set_utilization(self, pct: int):
+        effective = min(pct, self._thermal_utilization)
         for _, pool, _ in self._pools:
-            pool.set_utilization(pct)
+            pool.set_utilization(effective)
 
     def _aggregate_stats(self):
         total_guesses = 0

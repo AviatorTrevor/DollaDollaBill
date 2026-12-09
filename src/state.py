@@ -20,6 +20,7 @@ DEFAULT_STATE = {
     "checked_ranges": [],
     "key_history": [],
     "utilization_pct": 100,
+    "gpu_temp_limit": 0,
 }
 
 # The monitor thread and tray callbacks both save; serialize them so the temp file is not shared.

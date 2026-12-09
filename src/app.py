@@ -84,40 +84,47 @@ class App:
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
         utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
+        gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
         SetupWindow(self.root, existing, self._on_setup_complete,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
                     on_save_history=lambda: save_state(self.state),
-                    initial_utilization=utilization)
+                    initial_utilization=utilization,
+                    initial_gpu_temp_limit=gpu_temp_limit)
 
     def _show_setup_from_tray(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
         utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
+        gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
         SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
                     on_save_history=lambda: save_state(self.state),
-                    initial_utilization=utilization)
+                    initial_utilization=utilization,
+                    initial_gpu_temp_limit=gpu_temp_limit)
 
-    def _on_setup_complete(self, wallets, num_cores, gpu_threads, utilization):
+    def _on_setup_complete(self, wallets, num_cores, gpu_threads, utilization, gpu_temp_limit=0):
         update_key_history(self.state, wallets)
-        self._reset_state(wallets, num_cores, gpu_threads, utilization)
+        self._reset_state(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
         self._start_tray()
 
-    def _on_setup_from_tray(self, wallets, num_cores, gpu_threads, utilization):
+    def _on_setup_from_tray(self, wallets, num_cores, gpu_threads, utilization, gpu_temp_limit=0):
         update_key_history(self.state, wallets)
-        self._reset_state(wallets, num_cores, gpu_threads, utilization)
+        self._reset_state(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
         self._start_pool()
         if self.tray:
             self.tray.refresh_menu()
 
-    def _reset_state(self, wallets, num_cores, gpu_threads, utilization):
+    def _reset_state(self, wallets, num_cores, gpu_threads, utilization, gpu_temp_limit=None):
         self.state["wallets"] = wallets
         self.state["num_cores"] = num_cores
         self.state["num_gpu_threads"] = gpu_threads
         self.state["utilization_pct"] = clamp_utilization(utilization)
+        if gpu_temp_limit is not None:
+            self.state["gpu_temp_limit"] = gpu_temp_limit
+        self.state.pop("thermal_utilization", None)
         self.state["status"] = "idle"
         self.state["current_key"] = None
         self.state["start_key"] = None
@@ -306,6 +313,7 @@ class App:
             self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1)),
             self.state.get("num_gpu_threads", 0),
             self.state.get("utilization_pct", UTILIZATION_DEFAULT),
+            self.state.get("gpu_temp_limit", 0),
         )
 
         if self.tray:
