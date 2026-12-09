@@ -1,4 +1,5 @@
 import ctypes
+import math
 import os
 import subprocess
 import threading
@@ -471,7 +472,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("569x540")
+        self.win.geometry("569x590")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -484,8 +485,25 @@ class StatsWindow:
         self.stats_text = tk.Text(frame, font=("Consolas", 10), height=16, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
         self.stats_text.pack(fill=tk.BOTH, expand=True)
 
-        self.keyspace_canvas = tk.Canvas(frame, height=50, bd=1, relief=tk.SOLID, bg="white")
+        self.keyspace_canvas = tk.Canvas(frame, height=68, bd=1, relief=tk.SOLID, bg="white")
         self.keyspace_canvas.pack(fill=tk.X, pady=(8, 0))
+
+        self._zoom_target = None
+        self._zoom_level = 0.0
+        self._zoom_start_key = 0
+        self._zoom_checked_at_zoom = 1
+        self._zoom_anim_start_time = None
+        self._zoom_anim_direction = None
+        self._animating = False
+
+        zoom_frame = ttk.Frame(frame)
+        zoom_frame.pack(fill=tk.X, pady=(4, 0))
+        self._zoom_cpu_btn = ttk.Button(zoom_frame, text="Zoom CPU", command=lambda: self._zoom_in("cpu"))
+        self._zoom_cpu_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._zoom_gpu_btn = ttk.Button(zoom_frame, text="Zoom GPU", command=lambda: self._zoom_in("gpu"))
+        self._zoom_gpu_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._zoom_out_btn = ttk.Button(zoom_frame, text="Zoom Out", command=self._zoom_out, state=tk.DISABLED)
+        self._zoom_out_btn.pack(side=tk.LEFT)
 
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(8, 0))
@@ -608,6 +626,12 @@ class StatsWindow:
             status = self.state.get("status", "idle")
             self.toggle_btn.config(text="Pause" if status == "running" else "Resume")
 
+        if not self._animating and self._zoom_target is None:
+            has_cpu = bool(self.state.get("cpu_start_key"))
+            has_gpu = bool(self.state.get("gpu_start_key"))
+            self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
+            self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
+
         self._draw_keyspace()
 
         if not self._closed:
@@ -621,11 +645,30 @@ class StatsWindow:
         pad = 16
         bar_x0, bar_x1 = pad, w - pad
         bar_w = bar_x1 - bar_x0
-        bar_y0, bar_y1 = 10, 30
+        bar_y0, bar_y1 = 14, 34
 
         c.create_rectangle(bar_x0, bar_y0, bar_x1, bar_y1, fill="#e0e0e0", outline="#999")
 
         order = SECP256K1_ORDER
+        zoom = self._zoom_level
+
+        if zoom > 0 and self._zoom_target:
+            z_start = float(self._zoom_start_key)
+            z_range = float(self._zoom_checked_at_zoom) / 0.8
+
+            start_x_full = bar_x0 + z_start / float(order) * bar_w
+            start_x = start_x_full * (1 - zoom) + float(bar_x0) * zoom
+
+            scale_full = bar_w / float(order)
+            scale_zoom = bar_w / z_range
+            log_s = math.log(scale_full) * (1 - zoom) + math.log(scale_zoom) * zoom
+            scale = math.exp(log_s)
+
+            def key_to_x(k):
+                return start_x + (float(k) - z_start) * scale
+        else:
+            def key_to_x(k):
+                return bar_x0 + float(k) / float(order) * bar_w
 
         cpu_start_hex = self.state.get("cpu_start_key")
         cpu_cur_hex = self.state.get("cpu_current_key")
@@ -633,25 +676,98 @@ class StatsWindow:
         if cpu_start_hex:
             cpu_start = int(cpu_start_hex, 16)
             cpu_cur = int(cpu_cur_hex, 16) if cpu_cur_hex else cpu_start
-            markers.append(("#2266cc", cpu_start, cpu_cur))
+            markers.append(("cpu", "#2266cc", cpu_start, cpu_cur))
 
         gpu_start_hex = self.state.get("gpu_start_key")
         gpu_cur_hex = self.state.get("gpu_current_key")
         if gpu_start_hex:
             gpu_start = int(gpu_start_hex, 16)
             gpu_cur = int(gpu_cur_hex, 16) if gpu_cur_hex else gpu_start
-            markers.append(("#22aa44", gpu_start, gpu_cur))
+            markers.append(("gpu", "#22aa44", gpu_start, gpu_cur))
 
-        for color, start, cur in markers:
-            start_frac = start / order
-            x = bar_x0 + start_frac * bar_w
-            x = max(bar_x0 + 1, min(bar_x1 - 1, x))
-            checked = cur - start
-            range_frac = checked / order if checked > 0 else 0
-            range_px = max(2, range_frac * bar_w)
-            c.create_rectangle(x, bar_y0 + 1, x + range_px, bar_y1 - 1, fill=color, outline="")
+        for name, color, start, cur in markers:
+            x_s = key_to_x(start)
+            x_c = key_to_x(cur)
+            x0 = max(bar_x0 + 1, x_s)
+            x1 = max(x0 + 2, x_c)
+            c.create_rectangle(x0, bar_y0 + 1, x1, bar_y1 - 1, fill=color, outline="")
+            tri_x = max(bar_x0 + 1, min(bar_x1 - 1, x_s))
             tri_y = bar_y1 + 2
-            c.create_polygon(x - 4, tri_y + 8, x + 4, tri_y + 8, x, tri_y, fill=color, outline="")
+            c.create_polygon(tri_x - 4, tri_y + 8, tri_x + 4, tri_y + 8, tri_x, tri_y,
+                             fill=color, outline="")
+
+        if zoom > 0.5 and self._zoom_target:
+            for name, color, start, cur in markers:
+                if name == self._zoom_target:
+                    start_lbl = _abbrev_hex(hex(start))
+                    cur_lbl = _abbrev_hex(hex(cur))
+                    xs = key_to_x(start)
+                    xc = key_to_x(cur)
+                    c.create_text(max(bar_x0, xs + 2), bar_y0 - 2, text=start_lbl,
+                                  anchor=tk.SW, font=("Consolas", 7), fill=color)
+                    c.create_text(min(w - 2, xc), bar_y0 - 2, text=cur_lbl,
+                                  anchor=tk.SE, font=("Consolas", 7), fill=color)
+
+    def _zoom_in(self, target):
+        if target == "cpu":
+            start_hex = self.state.get("cpu_start_key")
+            cur_hex = self.state.get("cpu_current_key")
+        else:
+            start_hex = self.state.get("gpu_start_key")
+            cur_hex = self.state.get("gpu_current_key")
+        if not start_hex or not cur_hex:
+            return
+        start = int(start_hex, 16)
+        cur = int(cur_hex, 16)
+        checked = cur - start
+        if checked <= 0:
+            return
+        self._zoom_target = target
+        self._zoom_start_key = start
+        self._zoom_checked_at_zoom = checked
+        self._zoom_anim_start_time = time.time()
+        self._zoom_anim_direction = "in"
+        self._animating = True
+        self._zoom_cpu_btn.config(state=tk.DISABLED)
+        self._zoom_gpu_btn.config(state=tk.DISABLED)
+        self._zoom_out_btn.config(state=tk.DISABLED)
+        self._animate_zoom()
+
+    def _zoom_out(self):
+        self._zoom_anim_start_time = time.time()
+        self._zoom_anim_direction = "out"
+        self._animating = True
+        self._zoom_out_btn.config(state=tk.DISABLED)
+        self._zoom_cpu_btn.config(state=tk.DISABLED)
+        self._zoom_gpu_btn.config(state=tk.DISABLED)
+        self._animate_zoom()
+
+    def _animate_zoom(self):
+        if self._closed:
+            return
+        elapsed = time.time() - self._zoom_anim_start_time
+        t = min(1.0, elapsed / 3.0)
+        t = t * t * (3 - 2 * t)
+        if self._zoom_anim_direction == "in":
+            self._zoom_level = t
+        else:
+            self._zoom_level = 1.0 - t
+        self._draw_keyspace()
+        if elapsed < 3.0:
+            self.win.after(16, self._animate_zoom)
+        else:
+            self._animating = False
+            if self._zoom_anim_direction == "in":
+                self._zoom_level = 1.0
+                self._zoom_out_btn.config(state=tk.NORMAL)
+            else:
+                self._zoom_level = 0.0
+                self._zoom_target = None
+                has_cpu = bool(self.state.get("cpu_start_key"))
+                has_gpu = bool(self.state.get("gpu_start_key"))
+                self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
+                self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
+            self._draw_keyspace()
 
     def _test_alert(self):
         AlertWindow(self.root, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",

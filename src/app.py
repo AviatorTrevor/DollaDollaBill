@@ -105,13 +105,22 @@ class App:
                     initial_utilization=utilization,
                     initial_gpu_temp_limit=gpu_temp_limit)
 
+    def _archive_run(self):
+        total_guesses = self.state.get("total_guesses", 0)
+        if total_guesses > 0:
+            self.state.setdefault("checked_ranges", []).append(
+                {"guesses": total_guesses}
+            )
+
     def _on_setup_complete(self, wallets, num_cores, gpu_threads, utilization, gpu_temp_limit=0):
         update_key_history(self.state, wallets)
+        self._archive_run()
         self._reset_state(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
         self._start_tray()
 
     def _on_setup_from_tray(self, wallets, num_cores, gpu_threads, utilization, gpu_temp_limit=0):
         update_key_history(self.state, wallets)
+        self._archive_run()
         self._reset_state(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
         self._start_pool()
         if self.tray:
@@ -309,11 +318,7 @@ class App:
             self.pool.stop()
             self.pool = None
 
-        total_guesses = self.state.get("total_guesses", 0)
-        if total_guesses > 0:
-            self.state.setdefault("checked_ranges", []).append(
-                {"guesses": total_guesses}
-            )
+        self._archive_run()
 
         self._reset_state(
             self.state.get("wallets", []),
@@ -333,6 +338,7 @@ class App:
         if self.pool:
             self.pool.stop()
             self.pool = None
+        self._archive_run()
         save_state(self.state)
         if self.tray:
             self.tray.stop()
