@@ -527,7 +527,7 @@ class StatsWindow:
     def _update(self):
         if self._closed:
             return
-        total = self.state.get("total_guesses", 0)
+        current_guesses = self.state.get("total_guesses", 0)
         guess_ns = self.state.get("total_guess_time_ns", 0)
         check_ns = self.state.get("total_check_time_ns", 0)
         status = self.state.get("status", "idle")
@@ -535,10 +535,13 @@ class StatsWindow:
         ranges = self.state.get("checked_ranges", [])
         found = self.state.get("found_keys", {})
 
-        avg_guess = (guess_ns / total / 1_000_000) if total > 0 else 0
-        avg_check = (check_ns / total / 1_000_000) if total > 0 else 0
+        prev_guesses = sum(r.get("guesses", 0) for r in ranges)
+        total = current_guesses + prev_guesses
+
+        avg_guess = (guess_ns / current_guesses / 1_000_000) if current_guesses > 0 else 0
+        avg_check = (check_ns / current_guesses / 1_000_000) if current_guesses > 0 else 0
         total_time_sec = (guess_ns + check_ns) / 1_000_000_000
-        keys_per_sec = total / total_time_sec if total_time_sec > 0 else 0
+        keys_per_sec = current_guesses / total_time_sec if total_time_sec > 0 else 0
 
         with localcontext() as ctx:
             ctx.prec = 150
@@ -557,7 +560,7 @@ class StatsWindow:
 
         runtime_sec = self.state.get("total_runtime_sec", 0.0)
         runtime_str = _format_duration(runtime_sec)
-        live_rate = total / runtime_sec if runtime_sec > 0 else 0
+        live_rate = current_guesses / runtime_sec if runtime_sec > 0 else 0
 
         lines = [
             f"Status:              {status.upper()}",
@@ -597,9 +600,8 @@ class StatsWindow:
 
         lines.append(f"Previous runs:       {len(ranges)}")
 
-        total_prev = sum(r.get("guesses", 0) for r in ranges)
-        if total_prev:
-            lines.append(f"Previous run total:  {total_prev:,} guesses")
+        if prev_guesses:
+            lines.append(f"Previous run total:  {prev_guesses:,} guesses")
 
         if found:
             lines.append("")
