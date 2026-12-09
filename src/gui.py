@@ -400,7 +400,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("560x580")
+        self.win.geometry("560x620")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -413,7 +413,7 @@ class StatsWindow:
         self.stats_text = tk.Text(frame, font=("Consolas", 10), height=16, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
         self.stats_text.pack(fill=tk.BOTH, expand=True)
 
-        self.keyspace_canvas = tk.Canvas(frame, height=90, bd=1, relief=tk.SOLID, bg="white")
+        self.keyspace_canvas = tk.Canvas(frame, height=130, bd=1, relief=tk.SOLID, bg="white")
         self.keyspace_canvas.pack(fill=tk.X, pady=(8, 0))
 
         ttk.Button(frame, text="Close", command=self._close).pack(pady=(8, 0))
@@ -564,22 +564,37 @@ class StatsWindow:
             gpu_frac = gpu_start / order_f
             markers.append(("GPU", "#22aa44", gpu_start, gpu_cur, gpu_frac))
 
+        marker_xs = []
         for i, (label, color, start, cur, frac) in enumerate(markers):
             x = bar_x0 + frac * bar_w
             x = max(bar_x0 + 1, min(bar_x1 - 1, x))
+            marker_xs.append(x)
             checked = cur - start
             range_frac = checked / order_f
             range_px = max(2, range_frac * bar_w)
             c.create_rectangle(x, bar_y0 + 1, x + range_px, bar_y1 - 1, fill=color, outline="")
             tri_y = bar_y1 + 2
             c.create_polygon(x - 4, tri_y + 8, x + 4, tri_y + 8, x, tri_y, fill=color, outline="")
+
+        too_close = (len(marker_xs) == 2 and abs(marker_xs[0] - marker_xs[1]) < 120)
+
+        for i, (label, color, start, cur, frac) in enumerate(markers):
+            x = marker_xs[i]
             abbr = _abbrev_hex(hex(start))
+            checked = cur - start
             checked_str = f"{checked:,}" if checked < 1_000_000_000 else f"{checked:.2e}"
-            label_y = bar_y1 + 12 + i * 24
-            c.create_text(x, label_y, text=f"{label}: {abbr}", anchor=tk.N,
+            if too_close:
+                anchor = tk.NE if i == 0 else tk.NW
+                offset = -6 if i == 0 else 6
+                label_y = bar_y1 + 14
+            else:
+                anchor = tk.N
+                offset = 0
+                label_y = bar_y1 + 14 + i * 28
+            c.create_text(x + offset, label_y, text=f"{label}: {abbr}", anchor=anchor,
                           font=("Consolas", 8), fill=color)
-            c.create_text(x, label_y + 11, text=f"checked: {checked_str}",
-                          anchor=tk.N, font=("Consolas", 7), fill="#666")
+            c.create_text(x + offset, label_y + 12, text=f"checked: {checked_str}",
+                          anchor=anchor, font=("Consolas", 7), fill="#666")
 
         if len(markers) == 2:
             _, _, s1, _, _ = markers[0]
@@ -590,7 +605,7 @@ class StatsWindow:
                 dist_text = f"Distance: ~2^{log2_dist:.1f} keys"
             else:
                 dist_text = "Distance: 0 (same start!)"
-            c.create_text(w // 2, h - 4, text=dist_text, anchor=tk.S,
+            c.create_text(w // 2, h - 6, text=dist_text, anchor=tk.S,
                           font=("Consolas", 8, "bold"), fill="#333")
 
     def _close(self):
