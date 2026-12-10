@@ -797,8 +797,8 @@ class StatsWindow:
         log_full = math.log(float(SECP256K1_ORDER))
         log_min = math.log(float(_MIN_VISIBLE))
         log_target = math.log(max(1.0, float(target_visible)))
-        self._zoom_level = max(0.0,
-                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM)
+        self._zoom_level = max(0.0, min(_MAX_ZOOM,
+                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM))
         self._view_center = float(start + cur) / 2
         self._clamp_view_center()
         self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)

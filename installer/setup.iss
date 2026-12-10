@@ -32,12 +32,30 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     Flags: uninsdeletevalue
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function IsProcessRunning(const ExeName: String): Boolean;
 var
   ResultCode: Integer;
 begin
+  Exec(ExpandConstant('{cmd}'),
+    '/C tasklist /FI "IMAGENAME eq ' + ExeName + '" 2>NUL | find /I "' + ExeName + '" >NUL',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := (ResultCode = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  Attempts: Integer;
+begin
   Exec('taskkill', '/F /IM DollaDollaBill.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
+  // Wait for the OS to actually release the process's file handles (DLLs, etc.)
+  // instead of guessing with a fixed sleep - avoids a sharing-violation on slow disks/AV scans.
+  Attempts := 0;
+  while IsProcessRunning('DollaDollaBill.exe') and (Attempts < 10) do
+  begin
+    Sleep(300);
+    Attempts := Attempts + 1;
+  end;
   Result := '';
 end;
 
