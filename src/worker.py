@@ -22,7 +22,7 @@ from src.throttle import (
 )
 
 FLUSH_INTERVAL = 500
-SAVE_INTERVAL_SEC = 5
+SAVE_INTERVAL_SEC = 1
 
 
 def _hash160(data: bytes) -> bytes:

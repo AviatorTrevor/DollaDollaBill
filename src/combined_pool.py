@@ -6,7 +6,7 @@ import time
 from src.state import save_state
 from src.throttle import UTILIZATION_MAX, UTILIZATION_MIN
 
-SAVE_INTERVAL_SEC = 5
+SAVE_INTERVAL_SEC = 1
 _THERMAL_CHECK_SEC = 60
 _THERMAL_STEP = 10
 _CREATE_NO_WINDOW = 0x08000000

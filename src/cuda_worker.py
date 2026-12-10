@@ -15,7 +15,7 @@ from src.bitcoin_utils import (
 from src.state import save_found_key, save_state
 from src.throttle import UTILIZATION_DEFAULT, clamp_utilization, idle_seconds
 
-SAVE_INTERVAL_SEC = 5
+SAVE_INTERVAL_SEC = 1
 NUM_GPU_THREADS = 8192
 THREADS_PER_BLOCK = 256
 # GPU time per slice. Pause and stop take effect within about one slice.

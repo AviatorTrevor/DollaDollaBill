@@ -13,7 +13,7 @@ from src.bitcoin_utils import (
 from src.state import save_found_key, save_state
 from src.throttle import UTILIZATION_DEFAULT, clamp_utilization
 
-SAVE_INTERVAL_SEC = 5
+SAVE_INTERVAL_SEC = 1
 
 _DLL_SEARCH = [
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core", "target", "release", "dolladollabill_core.dll"),
