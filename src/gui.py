@@ -647,8 +647,6 @@ class StatsWindow:
     def _visible_range(self):
         if self._zoom_level <= 0:
             return float(SECP256K1_ORDER)
-        if self._zoom_level >= _MAX_ZOOM:
-            return float(_MIN_VISIBLE)
         log_full = math.log(float(SECP256K1_ORDER))
         log_min = math.log(float(_MIN_VISIBLE))
         return math.exp(log_full + (log_min - log_full) * (self._zoom_level / _MAX_ZOOM))
@@ -685,10 +683,13 @@ class StatsWindow:
             view_end = order_f
             view_start = view_end - visible
 
+        view_start_int = max(0, int(view_start))
+
         def key_to_x(k):
             if visible <= 0:
                 return bar_x0
-            return bar_x0 + (float(k) - view_start) / visible * bar_w
+            offset = float(int(k) - view_start_int)
+            return bar_x0 + offset / visible * bar_w
 
         cpu_start_hex = self.state.get("cpu_start_key")
         cpu_cur_hex = self.state.get("cpu_current_key")
@@ -751,7 +752,8 @@ class StatsWindow:
         key_at_mouse = view_start + frac * visible
 
         if event.delta > 0:
-            self._zoom_level = min(_MAX_ZOOM, self._zoom_level + 1)
+            if self._zoom_level < _MAX_ZOOM:
+                self._zoom_level += 1
         else:
             self._zoom_level = max(0, self._zoom_level - 1)
 
@@ -794,9 +796,9 @@ class StatsWindow:
         target_visible = range_size / 0.8
         log_full = math.log(float(SECP256K1_ORDER))
         log_min = math.log(float(_MIN_VISIBLE))
-        log_target = math.log(max(float(_MIN_VISIBLE), float(target_visible)))
-        self._zoom_level = max(0.0, min(float(_MAX_ZOOM),
-                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM))
+        log_target = math.log(max(1.0, float(target_visible)))
+        self._zoom_level = max(0.0,
+                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM)
         self._view_center = float(start + cur) / 2
         self._clamp_view_center()
         self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
