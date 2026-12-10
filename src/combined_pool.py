@@ -180,7 +180,8 @@ class CombinedPool:
             total_guess_ns += sub_state.get("total_guess_time_ns", 0)
             total_check_ns += sub_state.get("total_check_time_ns", 0)
             self.state[f"{name.lower()}_current_key"] = sub_state.get("current_key")
-            self.state[f"{name.lower()}_start_key"] = sub_state.get("start_key")
+            if not self.state.get(f"{name.lower()}_start_key"):
+                self.state[f"{name.lower()}_start_key"] = sub_state.get("start_key")
             self.state[f"{name.lower()}_total_guesses"] = sub_state.get("total_guesses", 0)
         self.state["total_guesses"] = self._prev_total_guesses + total_guesses
         self.state["total_guess_time_ns"] = self._prev_total_guess_ns + total_guess_ns

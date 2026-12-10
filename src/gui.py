@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
+import math
 from decimal import Decimal, localcontext
 from tkinter import messagebox, ttk
 
@@ -421,6 +422,9 @@ def _format_duration(seconds: float) -> str:
 
 _CREATE_NO_WINDOW = 0x08000000
 
+_MAX_ZOOM = 30
+_MIN_VISIBLE = 10**9
+
 
 def _get_gpu_temp():
     try:
@@ -486,22 +490,24 @@ class StatsWindow:
 
         self.keyspace_canvas = tk.Canvas(frame, height=68, bd=1, relief=tk.SOLID, bg="white")
         self.keyspace_canvas.pack(fill=tk.X, pady=(8, 0))
+        self.keyspace_canvas.bind("<MouseWheel>", self._on_scroll)
+        self.keyspace_canvas.bind("<ButtonPress-1>", self._on_drag_start)
+        self.keyspace_canvas.bind("<B1-Motion>", self._on_drag)
+        self.keyspace_canvas.bind("<ButtonRelease-1>", self._on_drag_end)
 
-        self._zoom_target = None
         self._zoom_level = 0.0
-        self._zoom_start_key = 0
-        self._zoom_checked_at_zoom = 1
-        self._zoom_anim_start_time = None
-        self._zoom_anim_direction = None
-        self._animating = False
+        self._view_center = float(SECP256K1_ORDER) / 2
+        self._drag_data = None
+        self._bar_x0 = 16
+        self._bar_w = 488
 
         zoom_frame = ttk.Frame(frame)
         zoom_frame.pack(fill=tk.X, pady=(4, 0))
-        self._zoom_cpu_btn = ttk.Button(zoom_frame, text="Zoom CPU", command=lambda: self._zoom_in("cpu"))
+        self._zoom_cpu_btn = ttk.Button(zoom_frame, text="Zoom CPU", command=lambda: self._zoom_to("cpu"))
         self._zoom_cpu_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self._zoom_gpu_btn = ttk.Button(zoom_frame, text="Zoom GPU", command=lambda: self._zoom_in("gpu"))
+        self._zoom_gpu_btn = ttk.Button(zoom_frame, text="Zoom GPU", command=lambda: self._zoom_to("gpu"))
         self._zoom_gpu_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self._zoom_out_btn = ttk.Button(zoom_frame, text="Zoom Out", command=self._zoom_out, state=tk.DISABLED)
+        self._zoom_out_btn = ttk.Button(zoom_frame, text="Reset Zoom", command=self._reset_zoom, state=tk.DISABLED)
         self._zoom_out_btn.pack(side=tk.LEFT)
 
         btn_frame = ttk.Frame(frame)
@@ -627,16 +633,31 @@ class StatsWindow:
             status = self.state.get("status", "idle")
             self.toggle_btn.config(text="Pause" if status == "running" else "Resume")
 
-        if not self._animating and self._zoom_target is None:
-            has_cpu = bool(self.state.get("cpu_start_key"))
-            has_gpu = bool(self.state.get("gpu_start_key"))
-            self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
-            self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
+        has_cpu = bool(self.state.get("cpu_start_key"))
+        has_gpu = bool(self.state.get("gpu_start_key"))
+        self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
+        self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
+        self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
 
         self._draw_keyspace()
 
         if not self._closed:
             self.win.after(1000, self._update)
+
+    def _visible_range(self):
+        if self._zoom_level <= 0:
+            return float(SECP256K1_ORDER)
+        if self._zoom_level >= _MAX_ZOOM:
+            return float(_MIN_VISIBLE)
+        log_full = math.log(float(SECP256K1_ORDER))
+        log_min = math.log(float(_MIN_VISIBLE))
+        return math.exp(log_full + (log_min - log_full) * (self._zoom_level / _MAX_ZOOM))
+
+    def _clamp_view_center(self):
+        visible = self._visible_range()
+        half = visible / 2
+        order_f = float(SECP256K1_ORDER)
+        self._view_center = max(half, min(order_f - half, self._view_center))
 
     def _draw_keyspace(self):
         c = self.keyspace_canvas
@@ -648,23 +669,26 @@ class StatsWindow:
         bar_w = bar_x1 - bar_x0
         bar_y0, bar_y1 = 14, 34
 
+        self._bar_x0 = bar_x0
+        self._bar_w = bar_w
+
         c.create_rectangle(bar_x0, bar_y0, bar_x1, bar_y1, fill="#e0e0e0", outline="#999")
 
-        order = SECP256K1_ORDER
-        zoom = self._zoom_level
+        order_f = float(SECP256K1_ORDER)
+        visible = self._visible_range()
+        view_start = self._view_center - visible / 2
+        view_end = self._view_center + visible / 2
+        if view_start < 0:
+            view_start = 0.0
+            view_end = visible
+        if view_end > order_f:
+            view_end = order_f
+            view_start = view_end - visible
 
-        if zoom > 0 and self._zoom_target:
-            z_checked = float(self._zoom_checked_at_zoom)
-            z_range = z_checked / 0.8
-
-            def key_to_x(k):
-                x_full = bar_x0 + float(k) / float(order) * bar_w
-                offset = float(k - self._zoom_start_key)
-                x_zoom = bar_x0 + offset / z_range * bar_w
-                return x_full * (1 - zoom) + x_zoom * zoom
-        else:
-            def key_to_x(k):
-                return bar_x0 + float(k) / float(order) * bar_w
+        def key_to_x(k):
+            if visible <= 0:
+                return bar_x0
+            return bar_x0 + (float(k) - view_start) / visible * bar_w
 
         cpu_start_hex = self.state.get("cpu_start_key")
         cpu_cur_hex = self.state.get("cpu_current_key")
@@ -695,7 +719,7 @@ class StatsWindow:
                 c.create_polygon(tri_x - 4, tri_y + 8, tri_x + 4, tri_y + 8, tri_x, tri_y,
                                  fill=color, outline="")
 
-        if zoom > 0.5:
+        if self._zoom_level > 0.5:
             for name, color, start, cur in markers:
                 xs = key_to_x(start)
                 xc = key_to_x(cur)
@@ -708,7 +732,54 @@ class StatsWindow:
                 c.create_text(min(w - 2, xc), bar_y0 - 2, text=cur_lbl,
                               anchor=tk.SE, font=("Consolas", 7), fill=color)
 
-    def _zoom_in(self, target):
+        if self._zoom_level > 0:
+            left_lbl = _abbrev_hex(hex(max(0, int(view_start))))
+            right_lbl = _abbrev_hex(hex(min(SECP256K1_ORDER, int(view_end))))
+            c.create_text(bar_x0, bar_y1 + 14, text=left_lbl,
+                          anchor=tk.NW, font=("Consolas", 7), fill="#666")
+            c.create_text(bar_x1, bar_y1 + 14, text=right_lbl,
+                          anchor=tk.NE, font=("Consolas", 7), fill="#666")
+
+    def _on_scroll(self, event):
+        visible = self._visible_range()
+        view_start = self._view_center - visible / 2
+        if view_start < 0:
+            view_start = 0.0
+        bar_w = self._bar_w if self._bar_w > 0 else 1
+        frac = (event.x - self._bar_x0) / bar_w
+        frac = max(0.0, min(1.0, frac))
+        key_at_mouse = view_start + frac * visible
+
+        if event.delta > 0:
+            self._zoom_level = min(_MAX_ZOOM, self._zoom_level + 1)
+        else:
+            self._zoom_level = max(0, self._zoom_level - 1)
+
+        new_visible = self._visible_range()
+        self._view_center = key_at_mouse + new_visible * (0.5 - frac)
+        self._clamp_view_center()
+        self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
+        self._draw_keyspace()
+
+    def _on_drag_start(self, event):
+        self._drag_data = (event.x, self._view_center)
+
+    def _on_drag(self, event):
+        if not self._drag_data or self._zoom_level <= 0:
+            return
+        start_x, start_center = self._drag_data
+        dx = event.x - start_x
+        bar_w = self._bar_w if self._bar_w > 0 else 1
+        visible = self._visible_range()
+        key_shift = dx / bar_w * visible
+        self._view_center = start_center - key_shift
+        self._clamp_view_center()
+        self._draw_keyspace()
+
+    def _on_drag_end(self, event):
+        self._drag_data = None
+
+    def _zoom_to(self, target):
         if target == "cpu":
             start_hex = self.state.get("cpu_start_key")
             cur_hex = self.state.get("cpu_current_key")
@@ -719,55 +790,23 @@ class StatsWindow:
             return
         start = int(start_hex, 16)
         cur = int(cur_hex, 16)
-        checked = cur - start
-        if checked <= 0:
-            return
-        self._zoom_target = target
-        self._zoom_start_key = start
-        self._zoom_checked_at_zoom = checked
-        self._zoom_anim_start_time = time.time()
-        self._zoom_anim_direction = "in"
-        self._animating = True
-        self._zoom_cpu_btn.config(state=tk.DISABLED)
-        self._zoom_gpu_btn.config(state=tk.DISABLED)
-        self._zoom_out_btn.config(state=tk.DISABLED)
-        self._animate_zoom()
-
-    def _zoom_out(self):
-        self._zoom_anim_start_time = time.time()
-        self._zoom_anim_direction = "out"
-        self._animating = True
-        self._zoom_out_btn.config(state=tk.DISABLED)
-        self._zoom_cpu_btn.config(state=tk.DISABLED)
-        self._zoom_gpu_btn.config(state=tk.DISABLED)
-        self._animate_zoom()
-
-    def _animate_zoom(self):
-        if self._closed:
-            return
-        elapsed = time.time() - self._zoom_anim_start_time
-        t = min(1.0, elapsed / 1.5)
-        t = t * t * (3 - 2 * t)
-        if self._zoom_anim_direction == "in":
-            self._zoom_level = t
-        else:
-            self._zoom_level = 1.0 - t
+        range_size = max(1, cur - start)
+        target_visible = range_size / 0.8
+        log_full = math.log(float(SECP256K1_ORDER))
+        log_min = math.log(float(_MIN_VISIBLE))
+        log_target = math.log(max(float(_MIN_VISIBLE), float(target_visible)))
+        self._zoom_level = max(0.0, min(float(_MAX_ZOOM),
+                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM))
+        self._view_center = float(start + cur) / 2
+        self._clamp_view_center()
+        self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
         self._draw_keyspace()
-        if elapsed < 1.5:
-            self.win.after(16, self._animate_zoom)
-        else:
-            self._animating = False
-            if self._zoom_anim_direction == "in":
-                self._zoom_level = 1.0
-                self._zoom_out_btn.config(state=tk.NORMAL)
-            else:
-                self._zoom_level = 0.0
-                self._zoom_target = None
-                has_cpu = bool(self.state.get("cpu_start_key"))
-                has_gpu = bool(self.state.get("gpu_start_key"))
-                self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
-                self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
-            self._draw_keyspace()
+
+    def _reset_zoom(self):
+        self._zoom_level = 0.0
+        self._view_center = float(SECP256K1_ORDER) / 2
+        self._zoom_out_btn.config(state=tk.DISABLED)
+        self._draw_keyspace()
 
     def _test_alert(self):
         AlertWindow(self.root, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
