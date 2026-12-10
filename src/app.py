@@ -76,6 +76,8 @@ class App:
 
         if self.background or has_wallets:
             self._start_tray()
+            if not self.background and has_wallets:
+                self._show_stats()
         else:
             self._show_setup()
 
