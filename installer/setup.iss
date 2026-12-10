@@ -14,6 +14,8 @@ Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 WizardStyle=modern
+CloseApplications=force
+CloseApplicationsFilter=*.exe
 
 [Files]
 Source: "..\dist\DollaDollaBill\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
@@ -28,6 +30,16 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "DollaDollaBill"; \
     ValueData: """{app}\DollaDollaBill.exe"" --background"; \
     Flags: uninsdeletevalue
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill', '/F /IM DollaDollaBill.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+  Result := '';
+end;
 
 [Run]
 Filename: "{app}\DollaDollaBill.exe"; Description: "Launch DollaDollaBill"; \
