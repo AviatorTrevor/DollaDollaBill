@@ -176,7 +176,9 @@ class SetupWindow:
 
     def __init__(self, root: tk.Tk, existing_wallets: list, on_complete, on_cancel=None,
                  initial_cores=None, gpu_available=False, initial_gpu_threads=0,
-                 key_history=None, on_save_history=None, initial_utilization=UTILIZATION_DEFAULT,
+                 key_history=None, on_save_history=None,
+                 initial_cpu_utilization=UTILIZATION_DEFAULT,
+                 initial_gpu_utilization=UTILIZATION_DEFAULT,
                  initial_gpu_temp_limit=0):
         self.root = root
         self.on_complete = on_complete
@@ -187,7 +189,7 @@ class SetupWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Wallet Setup")
-        self.win.geometry("520x630")
+        self.win.geometry("520x665")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center(self.win)
@@ -232,17 +234,29 @@ class SetupWindow:
             ttk.Label(gpu_frame, text="(no CUDA GPU detected)", font=("Segoe UI", 9),
                       foreground="gray").pack(side=tk.RIGHT)
 
-        util_frame = ttk.Frame(hw_frame)
-        util_frame.pack(fill=tk.X, pady=(4, 0))
-        ttk.Label(util_frame, text="Utilization:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
-        self._util_label = ttk.Label(util_frame, text="", font=("Segoe UI", 10), width=5, anchor=tk.E)
-        self._util_label.pack(side=tk.RIGHT)
-        self.util_var = tk.DoubleVar(value=clamp_utilization(initial_utilization))
-        tk.Scale(util_frame, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
-                 orient=tk.HORIZONTAL, showvalue=False, variable=self.util_var,
-                 command=self._on_util_change, highlightthickness=0).pack(
+        cpu_util_frame = ttk.Frame(hw_frame)
+        cpu_util_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(cpu_util_frame, text="CPU utilization:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        self._cpu_util_label = ttk.Label(cpu_util_frame, text="", font=("Segoe UI", 10), width=5, anchor=tk.E)
+        self._cpu_util_label.pack(side=tk.RIGHT)
+        self.cpu_util_var = tk.DoubleVar(value=clamp_utilization(initial_cpu_utilization))
+        tk.Scale(cpu_util_frame, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self.cpu_util_var,
+                 command=self._on_cpu_util_change, highlightthickness=0).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
-        self._on_util_change()
+        self._on_cpu_util_change()
+
+        gpu_util_frame = ttk.Frame(hw_frame)
+        gpu_util_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(gpu_util_frame, text="GPU utilization:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
+        self._gpu_util_label = ttk.Label(gpu_util_frame, text="", font=("Segoe UI", 10), width=5, anchor=tk.E)
+        self._gpu_util_label.pack(side=tk.RIGHT)
+        self.gpu_util_var = tk.DoubleVar(value=clamp_utilization(initial_gpu_utilization))
+        tk.Scale(gpu_util_frame, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self.gpu_util_var,
+                 command=self._on_gpu_util_change, highlightthickness=0).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
+        self._on_gpu_util_change()
         temp_frame = ttk.Frame(hw_frame)
         temp_frame.pack(fill=tk.X, pady=(4, 0))
         ttk.Label(temp_frame, text="GPU temp limit:", font=("Segoe UI", 10)).pack(side=tk.LEFT)
@@ -358,11 +372,17 @@ class SetupWindow:
         if sel:
             self.listbox.delete(sel[0])
 
-    def _utilization_value(self) -> int:
-        return clamp_utilization(self.util_var.get())
+    def _cpu_utilization_value(self) -> int:
+        return clamp_utilization(self.cpu_util_var.get())
 
-    def _on_util_change(self, _value=None):
-        self._util_label.config(text=f"{self._utilization_value()}%")
+    def _gpu_utilization_value(self) -> int:
+        return clamp_utilization(self.gpu_util_var.get())
+
+    def _on_cpu_util_change(self, _value=None):
+        self._cpu_util_label.config(text=f"{self._cpu_utilization_value()}%")
+
+    def _on_gpu_util_change(self, _value=None):
+        self._gpu_util_label.config(text=f"{self._gpu_utilization_value()}%")
 
     def _gpu_temp_limit_value(self) -> int:
         for label, val in self.GPU_TEMP_OPTIONS:
@@ -384,10 +404,11 @@ class SetupWindow:
         if num_cores == 0 and gpu_threads == 0:
             messagebox.showwarning("No Hardware", "Select at least one CPU core or enable GPU threads.", parent=self.win)
             return
-        utilization = self._utilization_value()
+        cpu_utilization = self._cpu_utilization_value()
+        gpu_utilization = self._gpu_utilization_value()
         gpu_temp_limit = self._gpu_temp_limit_value()
         self.win.destroy()
-        self.on_complete(wallets, num_cores, gpu_threads, utilization, gpu_temp_limit)
+        self.on_complete(wallets, num_cores, gpu_threads, cpu_utilization, gpu_utilization, gpu_temp_limit)
 
     def _on_close(self):
         self.win.destroy()
@@ -463,15 +484,16 @@ class StatsWindow:
     GPU_TEMP_OPTIONS = SetupWindow.GPU_TEMP_OPTIONS
 
     def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False, pool_names: list[str] | None = None,
-                 on_toggle=None, on_quit=None, on_utilization=None, gpu_available=False,
-                 on_gpu_temp_limit=None):
+                 on_toggle=None, on_quit=None, on_cpu_utilization=None, on_gpu_utilization=None,
+                 gpu_available=False, on_gpu_temp_limit=None):
         self.root = root
         self.state = state
         self.use_rust = use_rust
         self.pool_names = pool_names or []
         self.on_toggle = on_toggle
         self.on_quit = on_quit
-        self.on_utilization = on_utilization
+        self.on_cpu_utilization = on_cpu_utilization
+        self.on_gpu_utilization = on_gpu_utilization
         self.on_gpu_temp_limit = on_gpu_temp_limit
         self._gpu_available = gpu_available
         self._closed = False
@@ -481,7 +503,7 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title(f"DollaDollaBill - {state.get('status', 'idle').upper()}")
-        self.win.geometry("569x620")
+        self.win.geometry("569x650")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
@@ -519,17 +541,29 @@ class StatsWindow:
         controls_frame = ttk.Frame(frame)
         controls_frame.pack(fill=tk.X, pady=(6, 0))
 
-        util_row = ttk.Frame(controls_frame)
-        util_row.pack(fill=tk.X, pady=(0, 2))
-        ttk.Label(util_row, text="Utilization:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
-        self._stats_util_label = ttk.Label(util_row, text="", font=("Segoe UI", 9), width=5, anchor=tk.E)
-        self._stats_util_label.pack(side=tk.RIGHT)
-        self._stats_util_var = tk.DoubleVar(value=clamp_utilization(state.get("utilization_pct", UTILIZATION_DEFAULT)))
-        tk.Scale(util_row, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
-                 orient=tk.HORIZONTAL, showvalue=False, variable=self._stats_util_var,
-                 command=self._on_stats_util_change, highlightthickness=0).pack(
+        cpu_util_row = ttk.Frame(controls_frame)
+        cpu_util_row.pack(fill=tk.X, pady=(0, 2))
+        ttk.Label(cpu_util_row, text="CPU util:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        self._stats_cpu_util_label = ttk.Label(cpu_util_row, text="", font=("Segoe UI", 9), width=5, anchor=tk.E)
+        self._stats_cpu_util_label.pack(side=tk.RIGHT)
+        self._stats_cpu_util_var = tk.DoubleVar(value=clamp_utilization(state.get("cpu_utilization_pct", UTILIZATION_DEFAULT)))
+        tk.Scale(cpu_util_row, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self._stats_cpu_util_var,
+                 command=self._on_stats_cpu_util_change, highlightthickness=0).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
-        self._on_stats_util_change()
+        self._on_stats_cpu_util_change()
+
+        gpu_util_row = ttk.Frame(controls_frame)
+        gpu_util_row.pack(fill=tk.X, pady=(0, 2))
+        ttk.Label(gpu_util_row, text="GPU util:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        self._stats_gpu_util_label = ttk.Label(gpu_util_row, text="", font=("Segoe UI", 9), width=5, anchor=tk.E)
+        self._stats_gpu_util_label.pack(side=tk.RIGHT)
+        self._stats_gpu_util_var = tk.DoubleVar(value=clamp_utilization(state.get("gpu_utilization_pct", UTILIZATION_DEFAULT)))
+        tk.Scale(gpu_util_row, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self._stats_gpu_util_var,
+                 command=self._on_stats_gpu_util_change, highlightthickness=0).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
+        self._on_stats_gpu_util_change()
 
         temp_row = ttk.Frame(controls_frame)
         temp_row.pack(fill=tk.X)
@@ -614,12 +648,14 @@ class StatsWindow:
         ]
         if gpu_threads:
             lines.append(f"GPU threads:         {gpu_threads:,}")
-        lines.append(f"Utilization:         {clamp_utilization(self.state.get('utilization_pct', 100))}%")
+        cpu_util = clamp_utilization(self.state.get('cpu_utilization_pct', 100))
+        gpu_util = clamp_utilization(self.state.get('gpu_utilization_pct', 100))
+        lines.append(f"CPU utilization:     {cpu_util}%")
+        lines.append(f"GPU utilization:     {gpu_util}%")
         thermal_util = self.state.get("thermal_utilization")
         gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
         if gpu_temp_limit > 0 and thermal_util is not None:
-            user_pct = clamp_utilization(self.state.get('utilization_pct', 100))
-            effective = min(user_pct, thermal_util)
+            effective = min(gpu_util, thermal_util)
             lines.append(f"Thermal limit:       {gpu_temp_limit}°C (effective: {effective}%)")
         lines += [
             f"Target wallets:      {len(wallets)}",
@@ -890,11 +926,17 @@ class StatsWindow:
         self._zoom_out_btn.config(state=tk.DISABLED)
         self._draw_keyspace()
 
-    def _on_stats_util_change(self, _value=None):
-        pct = clamp_utilization(self._stats_util_var.get())
-        self._stats_util_label.config(text=f"{pct}%")
-        if self.on_utilization:
-            self.on_utilization(pct)
+    def _on_stats_cpu_util_change(self, _value=None):
+        pct = clamp_utilization(self._stats_cpu_util_var.get())
+        self._stats_cpu_util_label.config(text=f"{pct}%")
+        if self.on_cpu_utilization:
+            self.on_cpu_utilization(pct)
+
+    def _on_stats_gpu_util_change(self, _value=None):
+        pct = clamp_utilization(self._stats_gpu_util_var.get())
+        self._stats_gpu_util_label.config(text=f"{pct}%")
+        if self.on_gpu_utilization:
+            self.on_gpu_utilization(pct)
 
     def _on_stats_gpu_temp_change(self, *_args):
         if not self.on_gpu_temp_limit:

@@ -85,26 +85,30 @@ class App:
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
-        utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
+        cpu_util = self.state.get("cpu_utilization_pct", UTILIZATION_DEFAULT)
+        gpu_util = self.state.get("gpu_utilization_pct", UTILIZATION_DEFAULT)
         gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
         SetupWindow(self.root, existing, self._on_setup_complete,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
                     on_save_history=lambda: save_state(self.state),
-                    initial_utilization=utilization,
+                    initial_cpu_utilization=cpu_util,
+                    initial_gpu_utilization=gpu_util,
                     initial_gpu_temp_limit=gpu_temp_limit)
 
     def _show_setup_from_tray(self):
         existing = self.state.get("wallets", [])
         num_cores = self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1))
         gpu_threads = self.state.get("num_gpu_threads", 0)
-        utilization = self.state.get("utilization_pct", UTILIZATION_DEFAULT)
+        cpu_util = self.state.get("cpu_utilization_pct", UTILIZATION_DEFAULT)
+        gpu_util = self.state.get("gpu_utilization_pct", UTILIZATION_DEFAULT)
         gpu_temp_limit = self.state.get("gpu_temp_limit", 0)
         SetupWindow(self.root, existing, self._on_setup_from_tray, on_cancel=lambda: None,
                     initial_cores=num_cores, gpu_available=USE_CUDA, initial_gpu_threads=gpu_threads,
                     key_history=self.state.get("key_history", []),
                     on_save_history=lambda: save_state(self.state),
-                    initial_utilization=utilization,
+                    initial_cpu_utilization=cpu_util,
+                    initial_gpu_utilization=gpu_util,
                     initial_gpu_temp_limit=gpu_temp_limit)
 
     def _archive_run(self):
@@ -314,7 +318,8 @@ class App:
         pool_names = getattr(self.pool, "pool_names", []) if self.pool else []
         self.root.after(0, lambda: StatsWindow(self.root, self.state, pool_names=pool_names,
                                                 on_toggle=self._toggle, on_quit=self._quit,
-                                                on_utilization=self._set_utilization,
+                                                on_cpu_utilization=self._set_cpu_utilization,
+                                                on_gpu_utilization=self._set_gpu_utilization,
                                                 gpu_available=USE_CUDA,
                                                 on_gpu_temp_limit=self._set_gpu_temp_limit))
 
@@ -340,7 +345,8 @@ class App:
             self.state.get("wallets", []),
             self.state.get("num_cores", max(1, (os.cpu_count() or 2) - 1)),
             self.state.get("num_gpu_threads", 0),
-            self.state.get("utilization_pct", UTILIZATION_DEFAULT),
+            self.state.get("cpu_utilization_pct", UTILIZATION_DEFAULT),
+            self.state.get("gpu_utilization_pct", UTILIZATION_DEFAULT),
             self.state.get("gpu_temp_limit", 0),
         )
 

@@ -80,6 +80,9 @@ class CombinedPool:
         sub["total_guesses"] = 0
         sub["total_guess_time_ns"] = 0
         sub["total_check_time_ns"] = 0
+        per_pool_util = state.get(f"{prefix}_utilization_pct")
+        if per_pool_util is not None:
+            sub["utilization_pct"] = per_pool_util
         return sub
 
     def start(self):
