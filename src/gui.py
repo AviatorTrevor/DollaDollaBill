@@ -557,7 +557,6 @@ class StatsWindow:
             self.toggle_btn.pack(side=tk.LEFT, padx=(0, 6))
         if on_quit:
             ttk.Button(btn_frame, text="Quit", command=self._on_quit).pack(side=tk.LEFT)
-        ttk.Button(btn_frame, text="Test", command=self._test_alert).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(btn_frame, text="Close", command=self._close).pack(side=tk.RIGHT)
 
         self._update()
@@ -894,11 +893,6 @@ class StatsWindow:
             if label == self._stats_gpu_temp_var.get():
                 self.on_gpu_temp_limit(val)
                 return
-
-    def _test_alert(self):
-        AlertWindow(self.root, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
-                    "0000000000000000000000000000000000000000000000000000000000000001",
-                    on_dismiss=None)
 
     def _on_toggle(self):
         if self.on_toggle:
