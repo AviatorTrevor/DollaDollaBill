@@ -744,6 +744,16 @@ class StatsWindow:
 
         view_start_int = max(0, int(view_start))
 
+        if self._zoom_target:
+            zt_s_hex = self.state.get(f"{self._zoom_target}_start_key")
+            zt_c_hex = self.state.get(f"{self._zoom_target}_current_key")
+            if zt_s_hex and zt_c_hex:
+                zt_start = int(zt_s_hex, 16)
+                zt_cur = int(zt_c_hex, 16)
+                zt_range = max(1, zt_cur - zt_start)
+                visible = float(zt_range) * 1.25
+                view_start_int = max(0, zt_start - zt_range // 8)
+
         def key_to_x(k):
             if visible <= 0:
                 return bar_x0
