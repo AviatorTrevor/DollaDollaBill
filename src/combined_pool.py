@@ -143,10 +143,12 @@ class CombinedPool:
             self._apply_effective_utilization()
 
     def _apply_effective_utilization(self):
-        user_pct = self.state.get("utilization_pct", UTILIZATION_MAX)
-        effective = min(user_pct, self._thermal_utilization)
-        for _, pool, _ in self._pools:
-            pool.set_utilization(effective)
+        for name, pool, _ in self._pools:
+            if name == "CPU":
+                user_pct = self.state.get("cpu_utilization_pct", self.state.get("utilization_pct", UTILIZATION_MAX))
+            else:
+                user_pct = self.state.get("gpu_utilization_pct", self.state.get("utilization_pct", UTILIZATION_MAX))
+            pool.set_utilization(min(user_pct, self._thermal_utilization))
 
     def pause(self):
         self._session_paused_at = time.monotonic()
@@ -167,9 +169,21 @@ class CombinedPool:
         save_state(self.state)
 
     def set_utilization(self, pct: int):
-        effective = min(pct, self._thermal_utilization)
-        for _, pool, _ in self._pools:
-            pool.set_utilization(effective)
+        cpu_pct = self.state.get("cpu_utilization_pct", pct)
+        gpu_pct = self.state.get("gpu_utilization_pct", pct)
+        for name, pool, _ in self._pools:
+            p = cpu_pct if name == "CPU" else gpu_pct
+            pool.set_utilization(min(p, self._thermal_utilization))
+
+    def set_cpu_utilization(self, pct: int):
+        for name, pool, _ in self._pools:
+            if name == "CPU":
+                pool.set_utilization(min(pct, self._thermal_utilization))
+
+    def set_gpu_utilization(self, pct: int):
+        for name, pool, _ in self._pools:
+            if name == "GPU":
+                pool.set_utilization(min(pct, self._thermal_utilization))
 
     def _aggregate_stats(self):
         total_guesses = 0

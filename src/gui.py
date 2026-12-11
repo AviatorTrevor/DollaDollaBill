@@ -751,8 +751,8 @@ class StatsWindow:
                 zt_start = int(zt_s_hex, 16)
                 zt_cur = int(zt_c_hex, 16)
                 zt_range = max(1, zt_cur - zt_start)
-                visible = float(zt_range) * 1.25
-                view_start_int = max(0, zt_start - zt_range // 8)
+                visible = float(zt_range)
+                view_start_int = zt_start
 
         def key_to_x(k):
             if visible <= 0:
@@ -789,7 +789,7 @@ class StatsWindow:
                 c.create_polygon(tri_x - 4, tri_y + 8, tri_x + 4, tri_y + 8, tri_x, tri_y,
                                  fill=color, outline="")
 
-        if self._zoom_level > 0.5:
+        if self._zoom_level > 0.5 and not self._zoom_target:
             for name, color, start, cur in markers:
                 xs = key_to_x(start)
                 xc = key_to_x(cur)
