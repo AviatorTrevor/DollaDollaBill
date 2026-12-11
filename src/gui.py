@@ -480,7 +480,7 @@ class StatsWindow:
         self._temp_counter = 0
 
         self.win = tk.Toplevel(root)
-        self.win.title("DollaDollaBill - Statistics")
+        self.win.title(f"DollaDollaBill - {state.get('status', 'idle').upper()}")
         self.win.geometry("569x620")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
@@ -665,10 +665,17 @@ class StatsWindow:
         self.stats_text.config(state=tk.NORMAL)
         self.stats_text.delete("1.0", tk.END)
         self.stats_text.insert("1.0", "\n".join(lines))
+        self.stats_text.tag_configure("paused", foreground="red")
+        if status == "paused":
+            idx = self.stats_text.search("PAUSED", "1.0")
+            if idx:
+                end_idx = f"{idx}+6c"
+                self.stats_text.tag_add("paused", idx, end_idx)
         self.stats_text.config(state=tk.DISABLED)
 
+        self.win.title(f"DollaDollaBill - {status.upper()}")
+
         if hasattr(self, "toggle_btn"):
-            status = self.state.get("status", "idle")
             self.toggle_btn.config(text="Pause" if status == "running" else "Resume")
 
         has_cpu = bool(self.state.get("cpu_start_key"))
