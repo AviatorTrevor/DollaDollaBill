@@ -460,14 +460,20 @@ def _get_cpu_temp():
 
 
 class StatsWindow:
+    GPU_TEMP_OPTIONS = SetupWindow.GPU_TEMP_OPTIONS
+
     def __init__(self, root: tk.Tk, state: dict, use_rust: bool = False, pool_names: list[str] | None = None,
-                 on_toggle=None, on_quit=None):
+                 on_toggle=None, on_quit=None, on_utilization=None, gpu_available=False,
+                 on_gpu_temp_limit=None):
         self.root = root
         self.state = state
         self.use_rust = use_rust
         self.pool_names = pool_names or []
         self.on_toggle = on_toggle
         self.on_quit = on_quit
+        self.on_utilization = on_utilization
+        self.on_gpu_temp_limit = on_gpu_temp_limit
+        self._gpu_available = gpu_available
         self._closed = False
         self._gpu_temp = None
         self._cpu_temp = None
@@ -475,15 +481,13 @@ class StatsWindow:
 
         self.win = tk.Toplevel(root)
         self.win.title("DollaDollaBill - Statistics")
-        self.win.geometry("569x590")
+        self.win.geometry("569x620")
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._close)
         self._center(self.win)
 
         frame = ttk.Frame(self.win, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
-
-        ttk.Label(frame, text="Statistics", font=("Segoe UI", 16, "bold")).pack(pady=(0, 8))
 
         self.stats_text = tk.Text(frame, font=("Consolas", 10), height=16, state=tk.DISABLED, wrap=tk.WORD, bd=1, relief=tk.SOLID)
         self.stats_text.pack(fill=tk.BOTH, expand=True)
@@ -509,6 +513,40 @@ class StatsWindow:
         self._zoom_gpu_btn.pack(side=tk.LEFT, padx=(0, 6))
         self._zoom_out_btn = ttk.Button(zoom_frame, text="Reset Zoom", command=self._reset_zoom, state=tk.DISABLED)
         self._zoom_out_btn.pack(side=tk.LEFT)
+
+        controls_frame = ttk.Frame(frame)
+        controls_frame.pack(fill=tk.X, pady=(6, 0))
+
+        util_row = ttk.Frame(controls_frame)
+        util_row.pack(fill=tk.X, pady=(0, 2))
+        ttk.Label(util_row, text="Utilization:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        self._stats_util_label = ttk.Label(util_row, text="", font=("Segoe UI", 9), width=5, anchor=tk.E)
+        self._stats_util_label.pack(side=tk.RIGHT)
+        self._stats_util_var = tk.DoubleVar(value=clamp_utilization(state.get("utilization_pct", UTILIZATION_DEFAULT)))
+        tk.Scale(util_row, from_=UTILIZATION_MIN, to=UTILIZATION_MAX, resolution=UTILIZATION_STEP,
+                 orient=tk.HORIZONTAL, showvalue=False, variable=self._stats_util_var,
+                 command=self._on_stats_util_change, highlightthickness=0).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
+        self._on_stats_util_change()
+
+        temp_row = ttk.Frame(controls_frame)
+        temp_row.pack(fill=tk.X)
+        ttk.Label(temp_row, text="GPU temp limit:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        cur_temp = state.get("gpu_temp_limit", 0)
+        default_temp_label = "Off"
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if val == cur_temp:
+                default_temp_label = label
+                break
+        self._stats_gpu_temp_var = tk.StringVar(value=default_temp_label)
+        if gpu_available:
+            ttk.Combobox(temp_row, textvariable=self._stats_gpu_temp_var, width=6,
+                         values=[l for l, _ in self.GPU_TEMP_OPTIONS],
+                         state="readonly", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
+            self._stats_gpu_temp_var.trace_add("write", self._on_stats_gpu_temp_change)
+        else:
+            ttk.Label(temp_row, text="(no CUDA)", font=("Segoe UI", 8),
+                      foreground="gray").pack(side=tk.RIGHT)
 
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(fill=tk.X, pady=(8, 0))
@@ -552,7 +590,7 @@ class StatsWindow:
         with localcontext() as ctx:
             ctx.prec = 150
             coverage_pct = (Decimal(total) * 100 / Decimal(SECP256K1_ORDER)) if total > 0 else Decimal(0)
-            coverage_fixed = f"{coverage_pct:.65f}%"
+            coverage_fixed = f"{coverage_pct:.64f}%"
 
         num_cores = self.state.get("num_cores", "?")
         gpu_threads = self.state.get("num_gpu_threads", 0)
@@ -799,7 +837,7 @@ class StatsWindow:
         log_target = math.log(max(1.0, float(target_visible)))
         self._zoom_level = max(0.0, min(_MAX_ZOOM,
                                (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM))
-        self._view_center = float(start + cur) / 2
+        self._view_center = float(start) + target_visible / 2
         self._clamp_view_center()
         self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
         self._draw_keyspace()
@@ -809,6 +847,20 @@ class StatsWindow:
         self._view_center = float(SECP256K1_ORDER) / 2
         self._zoom_out_btn.config(state=tk.DISABLED)
         self._draw_keyspace()
+
+    def _on_stats_util_change(self, _value=None):
+        pct = clamp_utilization(self._stats_util_var.get())
+        self._stats_util_label.config(text=f"{pct}%")
+        if self.on_utilization:
+            self.on_utilization(pct)
+
+    def _on_stats_gpu_temp_change(self, *_args):
+        if not self.on_gpu_temp_limit:
+            return
+        for label, val in self.GPU_TEMP_OPTIONS:
+            if label == self._stats_gpu_temp_var.get():
+                self.on_gpu_temp_limit(val)
+                return
 
     def _test_alert(self):
         AlertWindow(self.root, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",

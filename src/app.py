@@ -302,7 +302,10 @@ class App:
     def _show_stats(self):
         pool_names = getattr(self.pool, "pool_names", []) if self.pool else []
         self.root.after(0, lambda: StatsWindow(self.root, self.state, pool_names=pool_names,
-                                                on_toggle=self._toggle, on_quit=self._quit))
+                                                on_toggle=self._toggle, on_quit=self._quit,
+                                                on_utilization=self._set_utilization,
+                                                gpu_available=USE_CUDA,
+                                                on_gpu_temp_limit=self._set_gpu_temp_limit))
 
     def _restart(self):
         self.root.after(0, self._do_restart)
