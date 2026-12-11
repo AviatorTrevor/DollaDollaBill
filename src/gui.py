@@ -502,6 +502,8 @@ class StatsWindow:
         self._zoom_level = 0.0
         self._view_center = float(SECP256K1_ORDER) / 2
         self._drag_data = None
+        self._zoom_target = None
+        self._zoom_target_visible = None
         self._bar_x0 = 16
         self._bar_w = 488
 
@@ -682,7 +684,18 @@ class StatsWindow:
         has_gpu = bool(self.state.get("gpu_start_key"))
         self._zoom_cpu_btn.config(state=tk.NORMAL if has_cpu else tk.DISABLED)
         self._zoom_gpu_btn.config(state=tk.NORMAL if has_gpu else tk.DISABLED)
-        self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
+        self._zoom_out_btn.config(state=tk.NORMAL if (self._zoom_level > 0 or self._zoom_target) else tk.DISABLED)
+
+        if self._zoom_target:
+            zt_s_hex = self.state.get(f"{self._zoom_target}_start_key")
+            zt_c_hex = self.state.get(f"{self._zoom_target}_current_key")
+            if zt_s_hex and zt_c_hex:
+                zt_s = int(zt_s_hex, 16)
+                zt_c = int(zt_c_hex, 16)
+                zt_range = max(1, zt_c - zt_s)
+                self._zoom_target_visible = max(100.0, float(zt_range) / 0.8)
+                self._view_center = float(zt_s + zt_c) / 2
+                self._clamp_view_center()
 
         self._draw_keyspace()
 
@@ -690,6 +703,8 @@ class StatsWindow:
             self.win.after(1000, self._update)
 
     def _visible_range(self):
+        if self._zoom_target_visible is not None:
+            return self._zoom_target_visible
         if self._zoom_level <= 0:
             return float(SECP256K1_ORDER)
         log_full = math.log(float(SECP256K1_ORDER))
@@ -778,7 +793,15 @@ class StatsWindow:
                 c.create_text(min(w - 2, xc), bar_y0 - 2, text=cur_lbl,
                               anchor=tk.SE, font=("Consolas", 7), fill=color)
 
-        if self._zoom_level > 0:
+        if self._zoom_target:
+            zt_s_hex = self.state.get(f"{self._zoom_target}_start_key")
+            zt_c_hex = self.state.get(f"{self._zoom_target}_current_key")
+            if zt_s_hex and zt_c_hex:
+                c.create_text(bar_x0, bar_y1 + 14, text=_abbrev_hex(zt_s_hex),
+                              anchor=tk.NW, font=("Consolas", 7), fill="#666")
+                c.create_text(bar_x1, bar_y1 + 14, text=_abbrev_hex(zt_c_hex),
+                              anchor=tk.NE, font=("Consolas", 7), fill="#666")
+        elif self._zoom_level > 0:
             left_lbl = _abbrev_hex(hex(max(0, int(view_start))))
             right_lbl = _abbrev_hex(hex(min(SECP256K1_ORDER, int(view_end))))
             c.create_text(bar_x0, bar_y1 + 14, text=left_lbl,
@@ -787,6 +810,8 @@ class StatsWindow:
                           anchor=tk.NE, font=("Consolas", 7), fill="#666")
 
     def _on_scroll(self, event):
+        self._zoom_target = None
+        self._zoom_target_visible = None
         visible = self._visible_range()
         view_start = self._view_center - visible / 2
         if view_start < 0:
@@ -809,6 +834,8 @@ class StatsWindow:
         self._draw_keyspace()
 
     def _on_drag_start(self, event):
+        self._zoom_target = None
+        self._zoom_target_visible = None
         self._drag_data = (event.x, self._view_center)
 
     def _on_drag(self, event):
@@ -838,18 +865,17 @@ class StatsWindow:
         start = int(start_hex, 16)
         cur = int(cur_hex, 16)
         range_size = max(1, cur - start)
-        target_visible = range_size / 0.8
-        log_full = math.log(float(SECP256K1_ORDER))
-        log_min = math.log(float(_MIN_VISIBLE))
-        log_target = math.log(max(1.0, float(target_visible)))
-        self._zoom_level = max(0.0, min(_MAX_ZOOM,
-                               (log_target - log_full) / (log_min - log_full) * _MAX_ZOOM))
-        self._view_center = float(start) + target_visible / 2
+        self._zoom_target = target
+        self._zoom_target_visible = max(100.0, float(range_size) / 0.8)
+        self._zoom_level = _MAX_ZOOM
+        self._view_center = float(start + cur) / 2
         self._clamp_view_center()
-        self._zoom_out_btn.config(state=tk.NORMAL if self._zoom_level > 0 else tk.DISABLED)
+        self._zoom_out_btn.config(state=tk.NORMAL)
         self._draw_keyspace()
 
     def _reset_zoom(self):
+        self._zoom_target = None
+        self._zoom_target_visible = None
         self._zoom_level = 0.0
         self._view_center = float(SECP256K1_ORDER) / 2
         self._zoom_out_btn.config(state=tk.DISABLED)
